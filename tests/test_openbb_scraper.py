@@ -45,7 +45,7 @@ def _cfg(**overrides) -> OpenBBConfig:
 def _make_scraper(config: OpenBBConfig, obb: object) -> OpenBBScraper:
     client = httpx.AsyncClient()
     scraper = OpenBBScraper(config, client)
-    scraper._obb = obb
+    scraper._try_import_obb = lambda: obb
     return scraper
 
 

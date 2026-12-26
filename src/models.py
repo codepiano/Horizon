@@ -434,6 +434,7 @@ class RedditConfig(BaseModel):
     """Reddit source configuration."""
 
     enabled: bool = True
+    mode: Literal["native", "public_index"] = "native"
     subreddits: List[RedditSubredditConfig] = Field(default_factory=list)
     users: List[RedditUserConfig] = Field(default_factory=list)
     fetch_comments: int = 5  # top comments per post, 0 to disable
@@ -518,6 +519,7 @@ class OpenBBConfig(BaseModel):
     watchlists: List[OpenBBWatchlist] = Field(default_factory=list)
     fetch_filings: bool = False
     filings_provider: str = "sec"
+    news_fallback: bool = False
 
 
 class OSSInsightConfig(BaseModel):

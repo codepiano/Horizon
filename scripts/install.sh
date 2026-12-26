@@ -14,6 +14,17 @@ if [[ ! -x .venv/bin/python ]]; then
 fi
 requirements=$(mktemp)
 trap 'rm -f "$requirements"' EXIT
-env -u UV_DEFAULT_INDEX -u UV_INDEX_URL uv --no-config export --offline --locked --no-dev --no-emit-project --python .venv/bin/python --format requirements-txt > "$requirements"
+env -u UV_DEFAULT_INDEX -u UV_INDEX_URL uv --no-config export --offline --locked --no-dev --extra openbb --no-emit-project --python .venv/bin/python --format requirements-txt > "$requirements"
 uv --no-config pip install --python .venv/bin/python --no-deps --require-hashes -r "$requirements"
-.venv/bin/python -EsB -c 'import src.mcp.http_server'
+# OpenBB generates extension modules on first import. Do this before sealing
+# the release, with a disposable settings directory and no user credentials.
+.venv/bin/python -EsB - <<'PY'
+import os
+import tempfile
+import src.mcp.http_server
+
+with tempfile.TemporaryDirectory() as settings:
+    os.environ["HOME"] = settings
+    from openbb import obb
+    assert callable(obb.news.company) and callable(obb.equity.fundamental.filings)
+PY

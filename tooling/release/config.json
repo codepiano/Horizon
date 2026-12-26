@@ -26,6 +26,7 @@
   ],
   "outputs": [
     ".venv/bin/python",
+    ".venv/lib/python3.13/site-packages/openbb/package/__extensions__.py",
     "src/mcp/http_server.py",
     "profiles/tech-news/profile.json"
   ],

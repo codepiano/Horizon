@@ -34,6 +34,7 @@ import math
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, List, Optional
+from urllib.parse import urlsplit
 
 import feedparser
 import httpx
@@ -119,7 +120,10 @@ class GoogleNewsScraper(BaseScraper):
         since_utc = self._ensure_utc(since)
         now_utc = datetime.now(timezone.utc)
         seconds = (now_utc - since_utc).total_seconds()
-        hours = max(1, math.ceil(seconds / 3600))
+        # A run normally starts a few seconds after its cutoff was computed.
+        # Avoid fragmenting otherwise identical whole-hour searches. Entries
+        # are still checked against the precise cutoff above.
+        hours = max(1, math.ceil((seconds - 30) / 3600))
         if hours <= 100:
             return f"when:{hours}h"
         return f"after:{since_utc.strftime('%Y-%m-%d')}"
@@ -154,6 +158,9 @@ class GoogleNewsScraper(BaseScraper):
                 "source_name": source_name,
                 "category": self.gn_config.category,
             }
+            source = entry.get("source")
+            if isinstance(source, dict) and isinstance(source.get("href"), str):
+                meta["source_domain"] = urlsplit(source["href"]).hostname
 
             return ContentItem(
                 id=self._generate_id("google_news", "article", entry_hash),

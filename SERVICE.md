@@ -16,10 +16,17 @@ uv run --locked horizon-chatgpt models
 curl -fsS http://127.0.0.1:4321/healthz
 ```
 
-- 初始化只补齐缺失文件。`data/config.json` 初始内容来自 [配置示例](tooling/service-config.example.json)。默认采集最近 24 小时的 Hacker News、Simon Willison 博客和 Horizon 发布记录，生成最多 10 条中文简报。新闻门槛为 7 分，博客为 5 分。
+- 初始化只补齐缺失文件。`data/config.json` 初始内容来自 [配置示例](tooling/service-config.example.json)。默认采集最近 24 小时的公开内容，生成最多 10 条中文简报。新闻门槛为 7 分，博客为 5 分。
 - 采集可单独使用。模型步骤需要用户在浏览器完成 [Horizon 内置登录](docs/chatgpt.md) 并授权使用套餐。按实际可用模型调整 `ai.model`。多账户场景可在本地用 `ai.chatgpt_account` 绑定 `horizon-chatgpt accounts` 显示的注册 ID。登录文件由 Horizon 管理，默认放在 `~/.config/horizon/chatgpt`。
 - 运行记录在 `data/mcp-runs/`，日志在 `.runtime/horizon.log`。版本切换保留 `data/`、`.runtime/` 和本地 `.env`。请勿提交本地配置、令牌、授权文件或简报。
 - 服务按需执行命令。没有默认的定时采集、消息发送或跨项目同步。
+
+## 采集范围
+
+- 开箱启用 GitHub 公开仓库、Hacker News、RSS、Reddit 公开索引、Telegram 公开频道、GDELT、Google 新闻和 OpenBB。免登录接口仍可能限流。GitHub 匿名访问有频率限制，GDELT 短期限流时最多重试一次。
+- Reddit 的 `public_index` 模式把版名发给 Google 新闻，按版面路径检索并检查发布域名，只返回索引收录的标题、链接和摘要。覆盖度取决于索引，不提供原生排序、投票或评论。上游 `native` 模式仍可通过文件配置。
+- 服务构建包含 OpenBB。默认关注 NVDA、MSFT 和 SEC 公告。示例里的 `news_fallback` 开关允许 Yahoo 新闻为空或限流时，把观察列表的代码发给 Google 新闻补查。补查条目保留 Google 新闻来源，SEC 公告仍由 OpenBB 读取。
+- X 示例默认关闭。先按父仓库 `tools/horizon-x/README.md` 安装 OctoScope 采集器并授权单一 x.com 会话，再开启 `twitter`。模式为 `octoscope`，只读指定账号的帖子。长期授权可撤销，网站登录仍会过期。旧帖和引用中的其他作者会被过滤，截短的文本带有 `truncated` 标记。不要向配置、MCP 或聊天复制 Cookie。
 
 ## 接入 common-mcp
 

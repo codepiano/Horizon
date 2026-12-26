@@ -34,7 +34,8 @@ import httpx
 from pydantic import ValidationError
 
 from .base import BaseScraper, FetchResult
-from ..models import ContentItem, OpenBBConfig, OpenBBWatchlist, SourceType
+from .google_news import GoogleNewsScraper
+from ..models import ContentItem, GoogleNewsConfig, OpenBBConfig, OpenBBWatchlist, SourceType
 
 logger = logging.getLogger(__name__)
 
@@ -54,14 +55,14 @@ class OpenBBScraper(BaseScraper):
         """
         super().__init__({"openbb": config}, http_client)
         self.openbb_config = config
-        self._obb = self._try_import_obb()
+        self._obb = None
 
     @staticmethod
     def _try_import_obb() -> Optional[Any]:
         """Try to import the OpenBB App, returning None if not installed.
 
         Importing ``openbb`` is expensive (loads every registered
-        extension), so we do it once at construction time. If the user
+        extension), so we do it off the event loop on first use. If the user
         did not install the ``openbb`` optional extra, fetch() reports the
         missing dependency in its result.
         """
@@ -88,6 +89,8 @@ class OpenBBScraper(BaseScraper):
         result = FetchResult()
         if not self.openbb_config.enabled:
             return result
+        if self._obb is None:
+            self._obb = await asyncio.to_thread(self._try_import_obb)
         if not self._obb:
             result.fail("openbb", ImportError("Install the openbb extra to enable this source"))
             return result
@@ -97,7 +100,7 @@ class OpenBBScraper(BaseScraper):
         for watchlist in self.openbb_config.watchlists:
             if not watchlist.enabled or not watchlist.symbols:
                 continue
-            await result.collect(watchlist.name, self._fetch_watchlist(watchlist, since_utc))
+            await result.collect(watchlist.name, self._fetch_news(watchlist, since_utc))
             if self.openbb_config.fetch_filings:
                 # The filings endpoint takes one symbol. Keep failures independent
                 # so a missing ticker cannot discard news or another ticker's filings.
@@ -119,6 +122,31 @@ class OpenBBScraper(BaseScraper):
                 unique.append(item)
         result.items = unique
         return result
+
+    async def _fetch_news(
+        self, watchlist: OpenBBWatchlist, since_utc: datetime
+    ) -> List[ContentItem]:
+        if not self.openbb_config.news_fallback or watchlist.provider != "yfinance":
+            return await self._fetch_watchlist(watchlist, since_utc)
+        try:
+            items = await self._fetch_watchlist(watchlist, since_utc)
+            if items:
+                return items
+        except Exception as exc:
+            # Only an explicit opt-in for these public tickers may send a
+            # second search. Never mask an unexpected provider failure.
+            if type(exc).__name__ not in {"EmptyDataError", "YFRateLimitError"}:
+                raise
+        query = GoogleNewsConfig(
+            enabled=True, query=" OR ".join(watchlist.symbols),
+            language="en", country="US", ceid="US:en", max_results=watchlist.fetch_limit,
+            category=watchlist.category, profile=watchlist.profile,
+        )
+        hits = await GoogleNewsScraper(query, self.client)._fetch_articles(since_utc)
+        # Retain the real news provider (and stable Google News IDs) for deduplication.
+        for hit in hits:
+            hit.metadata.update(watchlist=watchlist.name, provider="google_news_index")
+        return hits
 
     async def _fetch_watchlist(
         self,

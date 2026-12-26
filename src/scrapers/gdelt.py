@@ -20,6 +20,7 @@ Design notes:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, List, Optional
@@ -94,6 +95,11 @@ class GDELTScraper(BaseScraper):
         response = await self.client.get(
             self.BASE_URL, params=params, follow_redirects=True
         )
+        if response.status_code in (429, 502, 503):
+            delay = response.headers.get("Retry-After", "6")
+            if delay.isdecimal() and int(delay) <= 10:
+                await asyncio.sleep(max(1, int(delay)))
+                response = await self.client.get(self.BASE_URL, params=params, follow_redirects=True)
         response.raise_for_status()
         payload = response.json()
         if not isinstance(payload, dict):

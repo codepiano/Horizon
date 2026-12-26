@@ -84,7 +84,9 @@ def test_fixed_workspace_catalog_and_auth_privacy(client, monkeypatch, tmp_path)
     })
     config = call(client, "hz_validate_config")
     assert config["ai"]["auth"] == {"connected": True, "plan_usage": True}
-    assert config["enabled_sources"] == ["hackernews", "rss"]
+    assert config["enabled_sources"] == [
+        "github", "hackernews", "rss", "reddit", "telegram", "openbb", "gdelt", "google_news",
+    ]
     assert not any(value in json.dumps(config) for value in ("hidden-id", "private@", str(tmp_path)))
     assert call(client, "hz_get_metrics")["tool_calls_total"] > 0
 

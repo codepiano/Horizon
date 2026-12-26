@@ -17,9 +17,11 @@ from bs4 import BeautifulSoup
 
 from .base import BaseScraper, FetchResult
 from .feed_text import feed_field
+from .google_news import GoogleNewsScraper
 from ..models import (
     Comment,
     ContentItem,
+    GoogleNewsConfig,
     ProfileRoute,
     RedditConfig,
     RedditSubredditConfig,
@@ -96,6 +98,8 @@ class RedditScraper(BaseScraper):
     async def _fetch_subreddit(
         self, cfg: RedditSubredditConfig, since: datetime
     ) -> List[ContentItem]:
+        if self.reddit_config.mode == "public_index":
+            return await self._fetch_index(cfg, since)
         html_items = await self._fetch_subreddit_html(cfg, since)
         if html_items:
             return html_items
@@ -134,6 +138,25 @@ class RedditScraper(BaseScraper):
             cfg.category,
             cfg.profile,
         )
+
+    async def _fetch_index(
+        self, cfg: RedditSubredditConfig, since: datetime
+    ) -> List[ContentItem]:
+        """Public headlines only. No authenticated access, votes or comment requests."""
+        query = GoogleNewsConfig(
+            enabled=True, query=f"site:www.reddit.com/r/{cfg.subreddit}/",
+            language="en", country="US", ceid="US:en", max_results=cfg.fetch_limit,
+            profile=cfg.profile, category=cfg.category,
+        )
+        hits = await GoogleNewsScraper(query, self.client)._fetch_articles(since)
+        return [
+            hit.model_copy(update={
+                "id": self._generate_id("reddit", "index", hit.id.rsplit(":", 1)[-1]),
+                "source_type": SourceType.REDDIT,
+                "metadata": {**hit.metadata, "subreddit": cfg.subreddit, "via": "google_news_index"},
+            })
+            for hit in hits if hit.metadata.get("source_domain") in {"reddit.com", "www.reddit.com"}
+        ]
 
     async def _fetch_subreddit_rss(
         self, cfg: RedditSubredditConfig, since: datetime

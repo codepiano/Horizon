@@ -2,24 +2,129 @@
   "ai": {
     "provider": "openai-chatgpt",
     "model": "gpt-6.2-sol",
-    "languages": ["zh"],
+    "languages": [
+      "zh"
+    ],
     "analysis_concurrency": 1,
     "enrichment_concurrency": 1
   },
-  "collection": {"time_window_hours": 24},
+  "collection": {
+    "time_window_hours": 24
+  },
   "sources": {
-    "hackernews": {"fetch_top_stories": 8, "min_score": 80, "profile": "tech-news"},
+    "hackernews": {
+      "fetch_top_stories": 8,
+      "min_score": 80,
+      "profile": "tech-news"
+    },
     "rss": [
-      {"name": "Simon Willison", "url": "https://simonwillison.net/atom/everything/", "profile": "tech-blog"},
-      {"name": "Horizon releases", "url": "https://github.com/Thysrael/Horizon/releases.atom", "profile": "tech-news"}
-    ]
+      {
+        "name": "Simon Willison",
+        "url": "https://simonwillison.net/atom/everything/",
+        "profile": "tech-blog"
+      },
+      {
+        "name": "Horizon releases",
+        "url": "https://github.com/Thysrael/Horizon/releases.atom",
+        "profile": "tech-news"
+      }
+    ],
+    "github": [
+      {
+        "type": "repo_releases",
+        "owner": "vllm-project",
+        "repo": "vllm",
+        "profile": "tech-news"
+      },
+      {
+        "type": "repo_releases",
+        "owner": "openai",
+        "repo": "codex",
+        "profile": "tech-news"
+      }
+    ],
+    "reddit": {
+      "subreddits": [
+        {
+          "subreddit": "LocalLLaMA",
+          "fetch_limit": 5,
+          "profile": "tech-news"
+        },
+        {
+          "subreddit": "MachineLearning",
+          "fetch_limit": 4,
+          "profile": "tech-news"
+        }
+      ],
+      "fetch_comments": 0,
+      "mode": "public_index"
+    },
+    "telegram": {
+      "channels": [
+        {
+          "channel": "zaihuapd",
+          "fetch_limit": 6,
+          "profile": "tech-news"
+        }
+      ]
+    },
+    "gdelt": {
+      "enabled": true,
+      "query": "artificial intelligence",
+      "max_records": 5,
+      "profile": "tech-news"
+    },
+    "google_news": {
+      "enabled": true,
+      "query": "人工智能 OR 开源模型",
+      "language": "zh-CN",
+      "country": "CN",
+      "ceid": "CN:zh-Hans",
+      "max_results": 5,
+      "profile": "tech-news"
+    },
+    "openbb": {
+      "watchlists": [
+        {
+          "name": "AI 与芯片",
+          "provider": "yfinance",
+          "symbols": [
+            "NVDA",
+            "MSFT"
+          ],
+          "fetch_limit": 4,
+          "profile": "finance-news"
+        }
+      ],
+      "fetch_filings": true,
+      "filings_provider": "sec",
+      "news_fallback": true
+    },
+    "twitter": {
+      "enabled": false,
+      "mode": "octoscope",
+      "users": [
+        "karpathy",
+        "ylecun"
+      ],
+      "fetch_limit": 5,
+      "profile": "tech-news"
+    }
   },
   "processing": {
     "default_profile": "tech-news",
     "profile_settings": {
-      "tech-news": {"threshold": 7, "topic_dedup": true},
-      "tech-blog": {"threshold": 5, "topic_dedup": false}
+      "tech-news": {
+        "threshold": 7,
+        "topic_dedup": true
+      },
+      "tech-blog": {
+        "threshold": 5,
+        "topic_dedup": false
+      }
     }
   },
-  "digest": {"max_items": 10}
+  "digest": {
+    "max_items": 10
+  }
 }
