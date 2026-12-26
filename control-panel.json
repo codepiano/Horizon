@@ -1,0 +1,37 @@
+{
+  "id": "horizon",
+  "name": "Horizon",
+  "workingDirectory": ".",
+  "surfaceType": "service",
+  "runtimeMode": "packaged",
+  "processMode": "managed",
+  "processManager": "project-script",
+  "pidFile": ".runtime/horizon.json",
+  "ports": [
+    4321
+  ],
+  "metricsUrl": "http://127.0.0.1:4321/control-panel/metrics",
+  "homepageUrl": "https://github.com/codepiano/Horizon",
+  "notes": "独立新闻采集与简报服务，通过本机 MCP 按需运行。单独启停、构建和升级。",
+  "startTimeoutMs": 300000,
+  "scripts": {
+    "init": "./scripts/init.sh",
+    "install": "./scripts/install.sh",
+    "version": "./scripts/release-version.sh",
+    "prepare": "./scripts/release-prepare.sh",
+    "activate": "./scripts/release-activate.sh",
+    "start": "./scripts/release-start.sh",
+    "stop": "./scripts/release-stop.sh",
+    "status": "./scripts/release-status.sh",
+    "restart": "./scripts/release-restart.sh"
+  },
+  "startCommand": "./scripts/release-start.sh",
+  "stopCommand": "./scripts/release-stop.sh",
+  "statusCommand": "./scripts/release-status.sh",
+  "restartCommand": "./scripts/release-restart.sh",
+  "release": {
+    "protocol": 1,
+    "prepareTimeoutMs": 1800000,
+    "activateTimeoutMs": 240000
+  }
+}

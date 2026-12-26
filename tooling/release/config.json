@@ -1,0 +1,63 @@
+{
+  "legacy": {
+    "start": [
+      "python3.13",
+      "-IB",
+      "scripts/service.py",
+      "start"
+    ],
+    "stop": [
+      "python3.13",
+      "-IB",
+      "scripts/service.py",
+      "stop"
+    ],
+    "status": [
+      "python3.13",
+      "-IB",
+      "scripts/service.py",
+      "status"
+    ]
+  },
+  "prepare": [
+    [
+      "./scripts/install.sh"
+    ]
+  ],
+  "outputs": [
+    ".venv/bin/python",
+    "src/mcp/http_server.py",
+    "profiles/tech-news/profile.json"
+  ],
+  "persistent": [
+    ".runtime",
+    "data"
+  ],
+  "runtimeFiles": [
+    ".env"
+  ],
+  "exclude": [
+    ".pytest_cache",
+    ".ruff_cache",
+    "logs",
+    "output",
+    "htmlcov"
+  ],
+  "toolchain": [
+    [
+      "python3.13",
+      "-I",
+      "-c",
+      "import sys; print(sys.executable, sys.version)"
+    ],
+    [
+      "uv",
+      "--version"
+    ]
+  ],
+  "pathPrefix": [
+    "/opt/homebrew/bin",
+    "/usr/local/bin"
+  ],
+  "startupTimeoutSec": 90
+}

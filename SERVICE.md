@@ -1,0 +1,65 @@
+# Horizon 本机子服务
+
+这个 fork 保留上游的 CLI 和 stdio MCP。独立进程复用同一套采集、评分、筛选、扩展阅读和简报逻辑，提供本机 Streamable HTTP MCP。父项目只记录仓库版本和控制面板关系。启动或停止父项目不会带动 Horizon，Horizon 也不会写入父项目的数据库。
+
+## 第一次运行
+
+在本仓库根目录使用 Python 3.13 和 uv。先确认控制面板登记的回环端口可用。默认端口为 4321，变更时一并更新 `control-panel.json` 的 `ports` 和 `metricsUrl`，再重新登记网关。
+
+```sh
+./scripts/init.sh
+uv run --locked horizon-chatgpt login --enable-plan
+uv run --locked horizon-chatgpt models
+./scripts/release-start.sh
+./scripts/release-status.sh
+./scripts/release-version.sh
+curl -fsS http://127.0.0.1:4321/healthz
+```
+
+- 初始化只补齐缺失文件。`data/config.json` 初始内容来自 [配置示例](tooling/service-config.example.json)。默认采集最近 24 小时的 Hacker News、Simon Willison 博客和 Horizon 发布记录，生成最多 10 条中文简报。新闻门槛为 7 分，博客为 5 分。
+- 采集可单独使用。模型步骤需要用户在浏览器完成 [Horizon 内置登录](docs/chatgpt.md) 并授权使用套餐。按实际可用模型调整 `ai.model`。多账户场景可在本地用 `ai.chatgpt_account` 绑定 `horizon-chatgpt accounts` 显示的注册 ID。登录文件由 Horizon 管理，默认放在 `~/.config/horizon/chatgpt`。
+- 运行记录在 `data/mcp-runs/`，日志在 `.runtime/horizon.log`。版本切换保留 `data/`、`.runtime/` 和本地 `.env`。请勿提交本地配置、令牌、授权文件或简报。
+- 服务按需执行命令。没有默认的定时采集、消息发送或跨项目同步。
+
+## 接入 common-mcp
+
+在本地受信任的 common-mcp 已完成初始化后运行以下命令。它通过网关自带的 registry 写入一条名为 `horizon` 的 `mcp-http` 记录。重新登记已有条目需显式加 `--replace`。
+
+```sh
+python3.13 scripts/register-gateway.py /path/to/common-mcp
+```
+
+服务只绑定 `127.0.0.1`。`/healthz` 与 `/control-panel/metrics` 提供进程状态，`/mcp` 使用 `.runtime/mcp.token` 的 Bearer 令牌。令牌仅供本机服务和网关使用，网关配置也应保持私有。浏览器 Origin、错误 Host、路径覆盖和未声明参数都会被拒绝。HTTP 工具不包含 webhook 发送和本地文件资源。
+
+在网关依次调用 `list_services`、`list_commands({"service":"horizon"})`、`invoke_command`。例如，以下参数只采集最近 24 小时的 RSS。
+
+```json
+{"service":"horizon","command":"hz_fetch_items","arguments":{"hours":24,"sources":["rss"]}}
+```
+
+| 用途 | 命令 |
+| --- | --- |
+| 查看来源、模型授权和进程指标 | `hz_validate_config`、`hz_get_metrics` |
+| 查找批次和阶段 | `hz_list_runs`、`hz_get_run_meta`、`hz_get_run_stage` |
+| 逐步生成 | `hz_fetch_items` → `hz_score_items` → `hz_filter_items` → `hz_enrich_items` → `hz_generate_summary` |
+| 一次完成 | `hz_run_pipeline`，可传 `{"hours":24,"languages":["zh"]}` |
+| 读取简报 | `hz_get_run_summary`，传回上一步的 `run_id` 和 `language` |
+
+`hz_get_run_stage` 接受 `raw`、`scored`、`filtered`、`enriched`。来源内容是外部数据。评分、主题去重和扩展阅读可能消耗模型额度。简报默认保存在各自批次，显式传 `save_to_horizon_data=true` 可覆盖当天同语言的归档。重做阶段会使下游结果失效。
+
+同一时间只允许一次写操作。遇到 `HZ_BUSY` 或网关超时（默认 300 秒）时，先查批次和已完成阶段，再决定从哪里继续。大批任务建议缩小时间窗口或使用分步命令。
+
+## 升级和回退
+
+`origin` 指向本 fork，`upstream` 指向 [Thysrael/Horizon](https://github.com/Thysrael/Horizon)。先在独立分支验证上游变更。父仓库在确认发布后更新子模块指针。
+
+控制面板可以单独构建、激活、重启或停止 Horizon。`./scripts/release-restart.sh` 会先完成新版本构建和检查，再停止旧进程。每个版本都有隔离的 Python 环境，按 `uv.lock` 校验依赖哈希。`./scripts/release-version.sh` 返回源码、已构建和实际运行的版本标识。可用 `./scripts/release-stop.sh` 单独停止。
+
+如需回退，先确认此前版本的产物仍在本机且没有正在写入的批次。把 `previous` 设为此前记录的完整 `sha256:…` 标识后执行以下命令。激活会校验产物。数据目录沿用原有内容。
+
+```sh
+test -n "$previous" && ./scripts/release-stop.sh &&
+  PROJECT_TARGET_REVISION="$previous" PROJECT_ARTIFACT_ID="$previous" ./scripts/release-activate.sh
+./scripts/release-status.sh
+./scripts/release-version.sh
+```
