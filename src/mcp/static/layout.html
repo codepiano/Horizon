@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>{{title}} · Horizon</title>
+  <link rel="stylesheet" href="/sources.css">
+  <link rel="stylesheet" href="/reading.css">
+  <script type="module" src="/{{script}}.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap top-inner">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#143e43"/>
+          <path d="M9 22a11 11 0 0 1 22 0Z" fill="#ffb34f"/>
+          <path d="M6 22.5h28M10 27h20m-15 4h10" fill="none" stroke="#f6faf7" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        Horizon
+      </div>
+      <nav class="sections" aria-label="主导航">
+        <a data-nav-results href="/results">采集结果</a>
+        <a data-nav-digests href="/digests">日报</a>
+        <a data-nav-sources href="/">信息源</a>
+      </nav>
+      <div class="top-links">
+        <span class="indicator" id="service" role="status">连接中</span>
+        <a href="https://www.horizon1123.top/" target="_blank" rel="noreferrer noopener">社区目录
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg>
+        </a>
+      </div>
+    </div>
+  </header>
+{{content}}
+</body>
+</html>

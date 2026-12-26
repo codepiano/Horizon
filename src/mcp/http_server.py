@@ -27,6 +27,7 @@ from . import server
 from .horizon_adapter import VALID_SOURCES
 from .service import HorizonPipelineService
 from .sources_admin import BROWSER_PATHS, browser_allowed, register_admin
+from .reader_api import register_reader
 
 RunId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
 Hours = Annotated[int, Field(strict=True, ge=1, le=720)]
@@ -109,6 +110,7 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
     writing = asyncio.Lock()
     started = time.monotonic()
     register_admin(mcp, root, writing)
+    register_reader(mcp, root, writing, pipeline)
 
     # Use the same pipeline and response envelopes as stdio. Bind both paths even
     # for existing stages: metadata can refer to an older immutable release.

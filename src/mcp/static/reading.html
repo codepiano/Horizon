@@ -1,0 +1,108 @@
+<main class="wrap reading">
+  <section class="intro" aria-labelledby="heading">
+    <div>
+      <h1 id="heading">Horizon</h1>
+      <p id="counts">正在读取本机记录…</p>
+    </div>
+    <div id="commands">
+      <button class="button" id="refresh" type="button" aria-label="刷新记录" title="刷新记录">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2 6.5M20 5v6h-6"/></svg>
+      </button>
+      <a class="button" id="to-run" href="/results" hidden>查看采集批次</a>
+      <button class="button" id="collect" type="button" hidden>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+        采集并保存
+      </button>
+      <button class="button primary" id="generate" type="button" hidden>生成中文日报</button>
+      <a class="button primary" id="to-digest" hidden>阅读日报</a>
+    </div>
+  </section>
+  <div class="notice error" id="error" role="alert" hidden></div>
+  <div id="task" class="notice" role="status" hidden>
+    <progress id="progress" aria-labelledby="status" hidden></progress>
+    <span id="status"></span>
+    <a class="link" id="task-link" hidden></a>
+  </div>
+  <p class="warn" id="skipped" hidden></p>
+  <section id="welcome" class="panel vacant" hidden>
+    <svg viewBox="0 0 100 65" width="90" aria-hidden="true">
+      <path d="M24 41a26 26 0 0 1 52 0Z" fill="#ffbd6f"/>
+      <path d="M8 42h84M21 51h58M36 60h28" fill="none" stroke="#12665f" stroke-width="3" stroke-linecap="round"/>
+    </svg>
+    <h2 id="welcome-title"></h2>
+    <p id="welcome-text"></p>
+    <a class="link" id="welcome-link"></a>
+  </section>
+  <section id="results" class="panel" aria-label="采集批次" hidden>
+    <div class="batch">
+      <label class="batch-choice">采集批次
+        <span class="select-wrap"><select id="run" aria-label="选择采集批次"></select></span>
+      </label>
+      <div class="filters" id="stages" role="group" aria-label="处理阶段">
+        <button type="button" data-stage="raw">原始采集</button>
+        <button type="button" data-stage="scored">已评分</button>
+        <button type="button" data-stage="filtered">已入选</button>
+        <button type="button" data-stage="enriched">扩展阅读</button>
+      </div>
+      <button class="link" id="report" type="button">来源明细</button>
+    </div>
+    <div class="workspace">
+      <div class="sidebar">
+        <div class="query">
+          <span class="select-wrap"><select id="source" aria-label="筛选信息源"></select></span>
+          <label class="search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg>
+            <input type="search" id="query" aria-label="搜索标题、作者或正文" placeholder="搜索本批次" maxlength="200">
+          </label>
+        </div>
+        <div class="stream" id="items" aria-label="内容列表"></div>
+        <div class="pagination">
+          <span id="pages" role="status"></span>
+          <button type="button" class="link" id="back">上一页</button>
+          <button type="button" class="link" id="next">下一页</button>
+        </div>
+      </div>
+      <article id="item" tabindex="0" aria-label="内容详情"></article>
+    </div>
+  </section>
+  <section id="digests" aria-label="日报阅读" hidden>
+    <nav class="panel issues" aria-label="全部日报">
+      <h2>历史日报</h2>
+      <div id="editions"></div>
+    </nav>
+    <article class="panel prose" id="digest" aria-label="日报正文"></article>
+  </section>
+  <noscript>请启用 JavaScript 以阅读本机内容。</noscript>
+</main>
+<dialog id="details" class="small" aria-labelledby="report-title">
+  <div class="dialog-head"><h2 id="report-title">来源明细</h2></div>
+  <div class="dialog-content">
+    <p id="report-note"></p>
+    <dl id="outcomes"></dl>
+  </div>
+  <form class="dialog-actions" method="dialog">
+    <a class="link" href="/">管理信息源</a>
+    <button class="button primary" autofocus>关闭</button>
+  </form>
+</dialog>
+<dialog id="action" class="small" aria-labelledby="action-title" aria-describedby="action-text">
+  <form id="action-form">
+    <div class="dialog-head"><h2 id="action-title"></h2></div>
+    <div class="dialog-content">
+      <div class="field-grid" id="options">
+        <label class="field">时间范围
+          <span class="select-wrap"><select id="hours"></select></span>
+        </label>
+        <label class="field">信息源
+          <span class="select-wrap"><select id="scope"></select></span>
+        </label>
+      </div>
+      <p id="action-text"></p>
+      <p id="action-note"></p>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="cancel" autofocus>取消</button>
+      <button type="submit" class="button primary" id="submit"></button>
+    </div>
+  </form>
+</dialog>

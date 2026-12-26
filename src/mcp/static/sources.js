@@ -147,10 +147,27 @@ async function load() {
   }
 }
 
-function info(title, lines) {
+function info(title, lines, items = []) {
   $("info-title").textContent = title;
   $("info-body").replaceChildren(...lines.filter(Boolean).map(text => el("p", "", text)));
+  if (items.length) {
+    const list = el("ol");
+    for (const item of items) {
+      const entry = el("li");
+      const heading = el(item.url ? "a" : "strong", "", item.title);
+      if (item.url) {
+        heading.href = item.url;
+        heading.rel = "noreferrer noopener";
+        heading.target = "_blank";
+      }
+      entry.append(heading);
+      if (item.snippet && item.snippet !== item.title) entry.append(el("p", "", item.snippet));
+      list.append(entry);
+    }
+    $("info-body").append(list);
+  }
   $("info").showModal();
+  $("info-body").scrollTop = 0;
 }
 
 function vaultInfo() {
@@ -188,7 +205,8 @@ function checkResult(g) {
     result.truncated > 0 && result.truncated + " 条仅取得截短文本。",
     result.fallback && "本次包含 Google 新闻补查结果。",
     g.kind === "reddit" && "公开索引不包含投票和评论。",
-  ]));
+    result.count > result.items?.length && "仅预览前 " + result.items.length + " 条。",
+  ], result.items));
   resultButton.title = resultText(result);
   return resultButton;
 }

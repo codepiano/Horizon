@@ -3,7 +3,7 @@
   "name": "Horizon",
   "workingDirectory": ".",
   "surfaceType": "web",
-  "frontendUrl": "http://127.0.0.1:4321/",
+  "frontendUrl": "http://127.0.0.1:4321/results",
   "runtimeMode": "packaged",
   "processMode": "managed",
   "processManager": "project-script",
@@ -13,7 +13,7 @@
   ],
   "metricsUrl": "http://127.0.0.1:4321/control-panel/metrics",
   "homepageUrl": "https://github.com/codepiano/Horizon",
-  "notes": "打开 Horizon 管理信息源、检查 X 授权和试采。通过 MCP 按需运行采集与简报。",
+  "notes": "浏览采集结果和本机日报，管理信息源。页面与 MCP 共享批次和简报。",
   "startTimeoutMs": 300000,
   "scripts": {
     "init": "./scripts/init.sh",

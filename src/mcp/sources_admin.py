@@ -22,12 +22,17 @@ from ..models import Config
 from ..scrapers.collector import SourceCollector
 from ..scrapers.octoscope import ERROR_CODES, reader_status
 from .horizon_adapter import apply_source_filter
+from .reading import item_view
 from .source_settings import FIELDS, InvalidSettings, source_list, update_source
 
 STATIC = Path(__file__).parent / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/sources.js": ("sources.js", "text/javascript"),
+          "/results": ("reading.html", "text/html"), "/digests": ("reading.html", "text/html"),
+          "/reading.js": ("reading.js", "text/javascript"), "/reading.css": ("reading.css", "text/css"),
           "/sources.css": ("sources.css", "text/css")}
-ENDPOINTS = {"/api/sources", "/api/preview"}
+READ_ENDPOINTS = {"/api/sources", "/api/library", "/api/results", "/api/item", "/api/digest", "/api/jobs"}
+WRITE_ENDPOINTS = {"/api/sources", "/api/preview", "/api/jobs"}
+ENDPOINTS = READ_ENDPOINTS | WRITE_ENDPOINTS
 BROWSER_PATHS = ASSETS.keys() | ENDPOINTS
 CACHE_HEADERS = {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
@@ -50,8 +55,8 @@ def browser_allowed(path: str, method: str, headers: Headers, host: str) -> bool
             or ("sec-fetch-site" in headers and headers.getlist("sec-fetch-site") != ["same-origin"])):
         return False
     if method == "GET":
-        return path == "/api/sources"
-    return (method == "POST" and headers.getlist("origin") == origin
+        return path in READ_ENDPOINTS
+    return (path in WRITE_ENDPOINTS and method == "POST" and headers.getlist("origin") == origin
             and len(headers.getlist("content-type")) == 1
             and headers["content-type"].split(";", 1)[0].strip().lower() == "application/json")
 
@@ -74,7 +79,7 @@ def replace_private(path: Path, content: bytes) -> None:
             temp.unlink(missing_ok=True)
 
 
-async def read_input(request: Request) -> dict:
+async def read_body(request: Request) -> dict:
     data = bytearray()
     async for chunk in request.stream():
         if len(data) + len(chunk) > MAX_BODY:
@@ -84,7 +89,14 @@ async def read_input(request: Request) -> dict:
         body = json.loads(data)
     except (ValueError, RecursionError):
         raise InvalidSettings("请求格式无效。") from None
-    if (not isinstance(body, dict) or not isinstance(body.get("kind"), str)
+    if not isinstance(body, dict):
+        raise InvalidSettings("请求格式无效。")
+    return body
+
+
+async def read_input(request: Request) -> dict:
+    body = await read_body(request)
+    if (not isinstance(body.get("kind"), str)
             or body["kind"] not in FIELDS or not isinstance(body.get("version"), str)):
         raise InvalidSettings("请选择有效的信息源。")
     return body
@@ -107,6 +119,7 @@ async def preview(payload: dict, kind: str, hours: int) -> dict:
     outcome, = report.outcomes
     result = {"status": outcome.status, "count": len(outcome.items), "hours": hours,
               "failed": len(outcome.failures), "checkedAt": datetime.now(timezone.utc).isoformat()}
+    result["items"] = [item_view(item.model_dump(mode="json")) for item in outcome.items[:30]]
     errors = outcome.error or ""
     if "429" in errors:
         result["code"] = "RATE_LIMITED"
@@ -138,10 +151,23 @@ def register_admin(mcp, root: Path, writing: asyncio.Lock) -> None:
                         "access": await reader_status(), "busy": writing.locked()})
 
     @mcp.custom_route("/", methods=["GET"])
+    @mcp.custom_route("/results", methods=["GET"])
+    @mcp.custom_route("/digests", methods=["GET"])
+    @mcp.custom_route("/reading.js", methods=["GET"])
+    @mcp.custom_route("/reading.css", methods=["GET"])
     @mcp.custom_route("/sources.js", methods=["GET"])
     @mcp.custom_route("/sources.css", methods=["GET"])
     async def asset(request: Request):
         name, media = ASSETS[request.url.path]
+        if media == "text/html":
+            view, title = {"/": ("sources", "信息源"), "/results": ("results", "采集结果"),
+                           "/digests": ("digests", "日报")}[request.url.path]
+            script = "sources" if view == "sources" else "reading"
+            page = (STATIC / "layout.html").read_text(encoding="utf-8")
+            page = page.replace("{{title}}", title).replace("{{script}}", script)
+            page = page.replace(f"data-nav-{view}", 'aria-current="page"')
+            page = page.replace("{{content}}", (STATIC / name).read_text(encoding="utf-8"))
+            return Response(page, media_type=media, headers=CACHE_HEADERS)
         return Response((STATIC / name).read_bytes(), media_type=media, headers=CACHE_HEADERS)
 
     @mcp.custom_route("/api/sources", methods=["GET", "POST"])

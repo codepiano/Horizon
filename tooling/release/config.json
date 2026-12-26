@@ -28,7 +28,13 @@
     ".venv/bin/python",
     ".venv/lib/python3.13/site-packages/openbb/package/__extensions__.py",
     "src/mcp/http_server.py",
+    "src/mcp/reading.py",
+    "src/mcp/reader_api.py",
     "src/mcp/static/index.html",
+    "src/mcp/static/layout.html",
+    "src/mcp/static/reading.html",
+    "src/mcp/static/reading.js",
+    "src/mcp/static/reading.css",
     "src/mcp/static/sources.css",
     "src/mcp/static/sources.js",
     "profiles/tech-news/profile.json"

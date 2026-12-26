@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import cached_property
 from pathlib import Path
 from typing import Any
@@ -582,6 +582,7 @@ class HorizonPipelineService:
         horizon_path: str | None = None,
         config_path: str | None = None,
         save_to_horizon_data: bool = False,
+        report_day: date | None = None,
     ) -> dict[str, Any]:
         # A failed batch removes the enriched stage; don't silently render filtered items.
         self._check_enrichment(run_id, self.get_run_meta(run_id)["meta"])
@@ -608,6 +609,7 @@ class HorizonPipelineService:
             total_fetched=self._total_fetched(run_id, fallback=len(items)),
             summarizer=summarizer,
             storage=make_storage(ctx.config_path) if save_to_horizon_data else None,
+            report_day=report_day,
         )
 
     async def _render_summary(
@@ -620,10 +622,11 @@ class HorizonPipelineService:
         total_fetched: int,
         summarizer: DailySummarizer,
         storage: StorageManager | None,
+        report_day: date | None = None,
     ) -> dict[str, Any]:
         if stage == "enriched":
             items = localized_items(items, language)
-        date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        date_str = (report_day or datetime.now(timezone.utc).date()).isoformat()
         summary = await summarizer.generate_summary(
             items,
             date_str,
@@ -638,6 +641,7 @@ class HorizonPipelineService:
 
         summary_meta = {
             "summary_stage": stage,
+            "summary_date": date_str,
             "summary_language": language,
             "summary_generated_at": datetime.now(timezone.utc).isoformat(),
             "summary_artifact": str(run_summary_path.resolve()),
