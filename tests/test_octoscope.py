@@ -26,7 +26,7 @@ def test_reader_rechecks_author_date_limit_and_post_identity(monkeypatch):
         return {"posts": [
             dict(row, user="unexpected"), dict(row, publishedAt="2025-12-21T12:00:00+00:00"),
             dict(row, publishedAt="invalid"), dict(row, id="../other"), row, row, dict(row, id="2"),
-            dict(row, id="3", user="other"),
+            dict(row, id="3", user="other", originalUser="alice", originalId="42"),
         ]}
 
     monkeypatch.setattr(octoscope, "query_reader", query)
@@ -36,6 +36,7 @@ def test_reader_rechecks_author_date_limit_and_post_identity(monkeypatch):
     assert [item.id for item in result.items] == ["twitter:tweet:1", "twitter:tweet:3"]
     assert str(result.items[0].url) == "https://x.com/example/status/1"
     assert result.items[0].metadata["truncated"] is True
+    assert result.items[1].metadata["original_url"] == "https://x.com/alice/status/42"
 
 
 def test_reader_never_includes_private_exceptions(monkeypatch):

@@ -131,11 +131,17 @@ class OctoScopeScraper(BaseScraper):
             seen.add(post_id)
             remaining[user] -= 1
             text = text.strip()[:24000]
+            original_user, original_id = post.get("originalUser"), post.get("originalId")
+            original = {}
+            if (isinstance(original_user, str) and re.fullmatch(r"[a-zA-Z0-9_]{1,15}", original_user)
+                    and isinstance(original_id, str) and re.fullmatch(r"[0-9]{1,24}", original_id)):
+                original = {"original_author": original_user,
+                            "original_url": f"https://x.com/{original_user}/status/{original_id}"}
             result.items.append(ContentItem(
                 id=self._generate_id("twitter", "tweet", post_id), source_type=SourceType.TWITTER,
                 title=f"@{user}: {' '.join(text.split())[:90]}", url=f"https://x.com/{user}/status/{post_id}",
                 content=text, author=user, published_at=published, profile=self.settings.profile,
                 metadata={"tweet_id": post_id, "backend": "octoscope", "category": self.settings.category,
-                          "truncated": post.get("truncated") is True},
+                          "truncated": post.get("truncated") is True, **original},
             ))
         return result
