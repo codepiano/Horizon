@@ -17,6 +17,7 @@ import feedparser
 
 from .base import URL_IS_FALLBACK_KEY, BaseScraper, FetchResult
 from .feed_text import feed_field, feed_text
+from .public_feed import public_feed_url, verify_public_request
 from .. import __version__
 from ..extractors import ExtractorRegistry
 from ..models import ContentItem, SourceType, RSSSourceConfig
@@ -194,14 +195,18 @@ class RSSScraper(BaseScraper):
         result = FetchResult()
 
         # Expand environment variables in URL (e.g. ${LWN_TOKEN})
-        feed_url = _expand_feed_url(source)
+        feed_url = public_feed_url(str(source.url)) if source.public_only else _expand_feed_url(source)
         safe_feed_url = _sanitize_feed_url(str(source.url))
         for attempt in range(RATE_LIMIT_RETRIES + 1):
-            response = await self.client.get(
-                feed_url,
-                follow_redirects=True,
-                headers={"User-Agent": RSS_USER_AGENT},
-            )
+            if source.public_only:
+                async with httpx.AsyncClient(
+                    event_hooks={"request": [verify_public_request]}, timeout=30.0, max_redirects=5,
+                ) as client:
+                    response = await client.get(feed_url, follow_redirects=True, headers={"User-Agent": RSS_USER_AGENT})
+            else:
+                response = await self.client.get(
+                    feed_url, follow_redirects=True, headers={"User-Agent": RSS_USER_AGENT},
+                )
             if response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
                 break
             delay = _rate_limit_delay(response, attempt + 1)

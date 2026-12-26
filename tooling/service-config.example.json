@@ -20,11 +20,13 @@
     "rss": [
       {
         "name": "Simon Willison",
+        "public_only": true,
         "url": "https://simonwillison.net/atom/everything/",
         "profile": "tech-blog"
       },
       {
         "name": "Horizon releases",
+        "public_only": true,
         "url": "https://github.com/Thysrael/Horizon/releases.atom",
         "profile": "tech-news"
       }

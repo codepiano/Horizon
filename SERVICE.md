@@ -4,7 +4,7 @@
 
 ## 第一次运行
 
-在本仓库根目录使用 Python 3.13 和 uv。先确认控制面板登记的回环端口可用。默认端口为 4321，变更时一并更新 `control-panel.json` 的 `ports` 和 `metricsUrl`，再重新登记网关。
+在本仓库根目录使用 Python 3.13 和 uv。先确认控制面板登记的回环端口可用。默认端口为 4321，变更时一并更新 `control-panel.json` 的 `ports`、`frontendUrl` 和 `metricsUrl`，再重新登记网关。
 
 ```sh
 ./scripts/init.sh
@@ -21,6 +21,15 @@ curl -fsS http://127.0.0.1:4321/healthz
 - 运行记录在 `data/mcp-runs/`，日志在 `.runtime/horizon.log`。版本切换保留 `data/`、`.runtime/` 和本地 `.env`。请勿提交本地配置、令牌、授权文件或简报。
 - 服务按需执行命令。没有默认的定时采集、消息发送或跨项目同步。
 
+## 管理订阅
+
+从控制面板的 OctoScope 子项目打开 Horizon，或直接访问 [本机信息源管理页](http://127.0.0.1:4321/)。使用右侧「配置」编辑订阅、开关、处理方案和筛选条件。移除操作可以在保存前撤销。保存后，下次采集会读取新配置，无需重启。
+
+- 可按名称搜索来源和订阅。GitHub 支持仓库发布、公开用户动态和趋势榜。RSS 只接受公开地址，检查请求和重定向的目的地。带凭据或高级参数的旧配置可能显示为只读，请在本机文件中管理。
+- 「试采」按所选时间范围读取已保存的配置。点击结果可查看数量、错误提示和 X 分账号统计。试采不调用模型，不写入 MCP 批次，结果只保留在当前页面。「试采全部」按顺序执行，可以在当前来源结束后停止。
+- 管理页与 MCP 流程共享运行锁。保存会检查版本冲突，仅改动当前来源，并把上一版私有配置保存在 `.runtime/sources-previous.json`。该备份和正式文件都应只允许文件所有者读写。不要上传备份。
+- 只有本机页面可调用同源管理接口。管理页面不接触服务令牌、模型账号或 Cookie。Cookie Vault 的授权状态仅代表读取权限，使用 X「试采」核对网站会话是否可用。
+
 ## 采集范围
 
 - 开箱启用 GitHub 公开仓库、Hacker News、RSS、Reddit 公开索引、Telegram 公开频道、GDELT、Google 新闻和 OpenBB。免登录接口仍可能限流。GitHub 匿名访问有频率限制，GDELT 短期限流时最多重试一次。
@@ -36,7 +45,7 @@ curl -fsS http://127.0.0.1:4321/healthz
 python3.13 scripts/register-gateway.py /path/to/common-mcp
 ```
 
-服务只绑定 `127.0.0.1`。`/healthz` 与 `/control-panel/metrics` 提供进程状态，`/mcp` 使用 `.runtime/mcp.token` 的 Bearer 令牌。令牌仅供本机服务和网关使用，网关配置也应保持私有。浏览器 Origin、错误 Host、路径覆盖和未声明参数都会被拒绝。HTTP 工具不包含 webhook 发送和本地文件资源。
+服务只绑定 `127.0.0.1`。`/healthz` 与 `/control-panel/metrics` 提供进程状态，`/mcp` 使用 `.runtime/mcp.token` 的 Bearer 令牌。令牌仅供本机服务和网关使用，网关配置也应保持私有。MCP 端点拒绝浏览器 Origin、错误 Host、路径覆盖和未声明参数。HTTP 工具不包含 webhook 发送和本地文件资源。
 
 在网关依次调用 `list_services`、`list_commands({"service":"horizon"})`、`invoke_command`。例如，以下参数只采集最近 24 小时的 RSS。
 

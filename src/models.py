@@ -398,6 +398,7 @@ class RSSSourceConfig(BaseModel):
 
     name: str
     url: HttpUrl
+    public_only: bool = False
     enabled: bool = True
     category: Optional[str] = None
     content_extractor: Optional[str] = None

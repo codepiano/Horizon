@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>信息源 · Horizon</title>
+  <link rel="stylesheet" href="/sources.css">
+  <script type="module" src="/sources.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap top-inner">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#143e43"/>
+          <path d="M9 22a11 11 0 0 1 22 0Z" fill="#ffb34f"/>
+          <path d="M6 22.5h28M10 27h20m-15 4h10" fill="none" stroke="#f6faf7" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+        Horizon
+      </div>
+      <span class="section">信息源</span>
+      <div class="top-links">
+        <span class="indicator" id="service" role="status">连接中</span>
+        <a href="https://www.horizon1123.top/" target="_blank" rel="noreferrer noopener">社区目录
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M8 6h10v10"/></svg>
+        </a>
+      </div>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="intro" aria-labelledby="heading">
+      <div>
+        <h1 id="heading">信息源管理</h1>
+        <p id="counts">正在读取本机订阅…</p>
+      </div>
+      <button class="button vault" type="button" id="vault" disabled>
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5Z"/><path d="m8.5 11.5 2.5 2.6 4.5-5"/></svg>
+        <span id="access">Cookie Vault</span>
+        <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </button>
+    </section>
+    <div class="notice" id="message" role="status" hidden></div>
+    <div id="load-error" class="notice error" role="alert" hidden>
+      <span></span><button type="button" class="button" id="retry">重新载入</button>
+    </div>
+    <section class="panel" aria-label="订阅列表">
+      <div class="toolbar">
+        <div class="filters" role="group" aria-label="按状态筛选">
+          <button type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button type="button" data-filter="on" aria-pressed="false">已启用</button>
+          <button type="button" data-filter="off" aria-pressed="false">已停用</button>
+        </div>
+        <label class="search">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
+          <input id="search" type="search" aria-label="搜索来源或订阅" placeholder="搜索来源或订阅" autocomplete="off">
+        </label>
+        <div class="trial">
+          <label class="select-wrap">
+            <select id="hours" aria-label="试采时间范围">
+              <option value="24">最近 24 小时</option>
+              <option value="72">最近 3 天</option>
+              <option value="168">最近 7 天</option>
+              <option value="720">最近 30 天</option>
+            </select>
+          </label>
+          <button class="button primary" type="button" id="test-all" disabled>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15L20 12Z"/></svg>
+            <span>试采全部</span>
+          </button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <colgroup><col class="col-source"><col><col class="col-access"><col class="col-status"><col class="col-result"><col class="col-action"></colgroup>
+          <thead><tr><th scope="col">信息源</th><th scope="col">订阅与筛选</th><th scope="col">访问方式</th>
+            <th scope="col">状态</th><th scope="col">试采结果</th><th scope="col">操作</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="empty" hidden>没有符合条件的信息源</div>
+      <footer class="panel-foot">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+        <span>试采只读取已保存的订阅，不调用 AI，也不写入简报和历史记录。</span>
+        <button class="link" type="button" id="reload">重新载入</button>
+      </footer>
+    </section>
+  </main>
+  <dialog id="edit" aria-labelledby="edit-title" aria-describedby="edit-help">
+    <form id="source-form" method="post" action="/api/sources" autocomplete="off">
+      <div class="dialog-head">
+        <div id="edit-icon"></div>
+        <h2 id="edit-title">配置信息源</h2>
+        <button type="button" class="icon-button" id="close" aria-label="关闭配置">×</button>
+      </div>
+      <div class="dialog-content" id="edit-body">
+        <p class="help" id="edit-help"></p>
+        <div class="field-grid" id="main-fields"></div>
+        <div id="entries"></div>
+        <button type="button" class="button add" id="add">＋ 添加订阅</button>
+      </div>
+      <div class="form-error" id="edit-error" role="alert" hidden></div>
+      <div class="dialog-actions">
+        <span class="save-hint" id="save-hint">保存后，下次采集生效</span>
+        <button type="button" class="button" id="cancel">取消</button>
+        <button type="submit" class="button primary" id="save" disabled>保存更改</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="confirm" class="small" aria-labelledby="confirm-title">
+    <div class="dialog-head"><h2 id="confirm-title">放弃本次修改？</h2></div>
+    <div class="dialog-content"><p>未保存的内容将丢失。现有订阅保持不变。</p></div>
+    <div class="dialog-actions">
+      <button type="button" class="button" id="keep" autofocus>继续编辑</button>
+      <button type="button" class="button danger" id="discard">放弃修改</button>
+    </div>
+  </dialog>
+  <dialog id="info" class="small" aria-labelledby="info-title">
+    <div class="dialog-head"><h2 id="info-title">连接信息</h2></div>
+    <div class="dialog-content" id="info-body"></div>
+    <form method="dialog" class="dialog-actions"><button type="submit" class="button primary" autofocus>知道了</button></form>
+  </dialog>
+  <noscript>请启用 JavaScript 以管理本机订阅。</noscript>
+</body>
+</html>

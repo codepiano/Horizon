@@ -1,0 +1,205 @@
+"""Offline protocol and configuration tests for the local source editor."""
+
+import asyncio
+from copy import deepcopy
+import json
+from pathlib import Path
+import socket
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from src.mcp.http_server import create_app
+from src.mcp.source_settings import InvalidSettings, source_list, update_source
+from src.scrapers.collector import FetchReport, SourceFetchOutcome
+from src.scrapers.public_feed import public_feed_url, verify_public_request
+
+BASE = "http://127.0.0.1:34992"
+TOKEN = "private-http-test-" * 3
+HEADERS = {"Origin": BASE, "X-Horizon-Request": "1"}
+TEMPLATE = Path(__file__).resolve().parents[1] / "tooling/service-config.example.json"
+
+
+@pytest.fixture
+def data():
+    value = json.loads(TEMPLATE.read_text())
+    value["ai"]["chatgpt_account"] = "private-account"
+    value["sources"]["rss"][0]["category"] = "archive"
+    return value
+
+
+@pytest.fixture
+def file(tmp_path, data):
+    path = tmp_path / "data/config.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(data))
+    return path
+
+
+@pytest.fixture
+def client(tmp_path, file, monkeypatch):
+    monkeypatch.setattr("src.mcp.sources_admin.reader_status",
+                        AsyncMock(return_value={"authorized": True, "permanent": True}))
+    app = create_app(tmp_path, 34992, TOKEN)
+    with TestClient(app, base_url=BASE, client=("127.0.0.1", 55500)) as http:
+        yield http
+
+
+def snapshot(client):
+    resp = client.get("/api/sources", headers=HEADERS)
+    assert resp.status_code == 200 and "private-account" not in resp.text and TOKEN not in resp.text
+    return resp.json()
+
+
+def form(client, kind):
+    view = snapshot(client)
+    group = next(g for g in view["groups"] if g["kind"] == kind)
+    return {"kind": kind, "version": view["version"], "settings": group["settings"]}
+
+
+def test_static_and_api_guard_do_not_weaken_mcp(client):
+    for asset in ("/", "/sources.js", "/sources.css"):
+        page = client.get(asset)
+        assert page.status_code == 200
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+        assert page.headers["cache-control"] == "no-store"
+        assert TOKEN not in page.text and "private-account" not in page.text
+        assert client.get(asset, headers={"Origin": "null"}).status_code == 403
+    assert client.get("/api/sources").status_code == 403
+    assert client.get("/mcp", headers={**HEADERS, "Authorization": "Bearer " + TOKEN}).status_code == 403
+    assert client.get("/data/config.json").status_code == 401
+    assert client.options("/api/sources", headers=HEADERS).status_code == 403
+    assert client.get("/api/sources", headers={"X-Horizon-Request": "1"}).status_code == 200
+    for extra in ({"Host": "elsewhere"}, {"Origin": "http://127.0.0.1:4310"},
+                  {"Sec-Fetch-Site": "cross-site"}, {"X-Horizon-Request": "0"}):
+        assert client.get("/api/sources", headers={**HEADERS, **extra}).status_code == 403
+    for headers in ({"X-Horizon-Request": "1"}, {"Origin": BASE}, {**HEADERS, "Content-Type": "text/plain"}):
+        assert client.post("/api/sources", headers=headers, json={}).status_code == 403
+
+
+@pytest.mark.parametrize("kind", ["hackernews", "rss", "github", "telegram", "reddit",
+                                   "twitter", "google_news", "gdelt", "openbb"])
+def test_every_source_round_trips_and_keeps_original_config(client, file, kind):
+    before = json.loads(file.read_text())
+    edit = form(client, kind)
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 200
+    assert form(client, kind)["settings"] == edit["settings"]
+    after = json.loads(file.read_text())
+    assert before["ai"] == after["ai"]
+    assert before["processing"] == after["processing"]
+    for other, value in before["sources"].items():
+        if other != kind:
+            assert after["sources"][other] == value
+
+
+def test_save_atomic_backup_and_stale_draft_rejected(client, file, tmp_path):
+    raw = file.read_bytes()
+    draft = form(client, "rss")
+    draft["settings"]["entries"] = [draft["settings"]["entries"][0]]
+    draft["settings"]["entries"][0]["name"] = "新的名称"
+    fresh = {**draft["settings"]["entries"][0], "id": None, "url": "https://example.net/rss", "name": "新增"}
+    draft["settings"]["entries"].append(fresh)
+    result = client.post("/api/sources", headers=HEADERS, json=draft)
+    assert result.status_code == 200 and result.json()["version"] != draft["version"]
+    backup = tmp_path / ".runtime/sources-previous.json"
+    assert backup.read_bytes() == raw
+    assert all(p.stat().st_mode & 0o777 == 0o600 for p in (file, backup))
+    saved = json.loads(file.read_text())["sources"]["rss"]
+    assert saved[0]["name"] == "新的名称" and saved[0]["category"] == "archive"
+    assert saved[1]["public_only"] and "category" not in saved[1]
+    assert not list(file.parent.glob(".sources-*"))
+    stale = client.post("/api/sources", headers=HEADERS, json=draft)
+    assert stale.status_code == 409 and stale.json()["stale"]
+
+
+def test_locked_private_feed_never_sent_to_browser_or_rewritten(client, data, file):
+    edit = form(client, "rss")
+    data["sources"]["rss"][0]["url"] = "https://feeds.example.org/rss?token=private-url"
+    file.write_text(json.dumps(data))
+    view = snapshot(client)
+    assert "private-url" not in json.dumps(view)
+    rss = next(g for g in view["groups"] if g["kind"] == "rss")
+    assert rss["locked"] and "settings" not in rss
+    edit["version"] = view["version"]
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 422
+    other = form(client, "gdelt")
+    other["settings"]["enabled"] = False
+    assert client.post("/api/sources", headers=HEADERS, json=other).status_code == 200
+    assert json.loads(file.read_text())["sources"]["rss"] == data["sources"]["rss"]
+
+
+@pytest.mark.parametrize("field,value", [("enabled", 1), ("fetch_limit", 31), ("fetch_limit", True),
+                                         ("profile", "../"), ("mode", "apify"), ("cookie_dir", "/tmp"),
+                                         ("entries", [{"id": None, "user": "account"}]),
+                                         ("entries", [{"id": -1, "user": "valid"}]),
+                                         ("entries", [{"id": None, "user": "a"}, {"id": None, "user": "@A"}])])
+def test_strict_server_side_checks_are_nonmutating(client, file, field, value):
+    before = file.read_bytes()
+    edit = form(client, "twitter")
+    edit["settings"][field] = value
+    response = client.post("/api/sources", headers=HEADERS, json=edit)
+    assert response.status_code == 422
+    assert file.read_bytes() == before
+
+
+def test_bad_json_or_unexpected_properties_rejected(client):
+    assert client.post("/api/sources", headers=HEADERS, json=[]).status_code == 422
+    body = {**form(client, "twitter"), "ai": {"provider": "private-setting"}}
+    assert client.post("/api/sources", headers=HEADERS, json=body).status_code == 422
+    assert client.post("/api/sources", headers=HEADERS, json={"body": " " * 100000}).status_code == 422
+
+
+def test_preview_uses_saved_source_only_and_never_records_or_leaks_failure(client, file, tmp_path, monkeypatch):
+    async def fake(collector, since):
+        assert collector.config.sources.enabled_target_counts() == {"rss": 2}
+        return FetchReport([SourceFetchOutcome("RSS", "failure", error="429 private-upstream")])
+
+    monkeypatch.setattr("src.scrapers.collector.SourceCollector.fetch", fake)
+    before = file.read_bytes()
+    payload = {"kind": "rss", "version": snapshot(client)["version"], "hours": 72}
+    response = client.post("/api/preview", headers=HEADERS, json=payload)
+    assert response.status_code == 200 and "private-upstream" not in response.text
+    assert response.json()["code"] == "RATE_LIMITED"
+    assert file.read_bytes() == before and not (tmp_path / "data/mcp-runs").exists()
+    for invalid in ({"hours": 0}, {"hours": True}, {"version": "old"}, {"extra": True}, {"kind": "twitter"}):
+        response = client.post("/api/preview", headers=HEADERS, json={**payload, **invalid})
+        assert response.status_code in (409, 422)
+
+
+def test_github_modes_and_environment_injection(data):
+    view = next(g for g in source_list(data) if g["kind"] == "github")["settings"]
+    row = view["entries"][0]
+    view["entries"].extend([{**row, "id": None, "type": "trending", "target": "Python", "since": "weekly"},
+                            {**row, "id": None, "type": "user_events", "target": "@alice"}])
+    changed = update_source(data, "github", view)["sources"]["github"]
+    assert changed[2]["language"] == "Python" and changed[2]["since"] == "weekly"
+    assert changed[3]["username"] == "alice" and "owner" not in changed[3]
+    bad = deepcopy(view)
+    bad["entries"][0]["target"] = "$" + "{PRIVATE_KEY}"
+    with pytest.raises(InvalidSettings):
+        update_source(data, "github", bad)
+
+
+@pytest.mark.parametrize("url", ["file:///private/test", "http://127.0.0.1", "http://localhost/",
+                                  "https://user:pass@example.org", "https://example.org/?token=secret",
+                                  "http://test.local", "http://[::1]/", "http://127.1", "http://2130706433",
+                                  "https://example.org/%24%7BENV%7D", "https://example.org:4321/feed"])
+def test_public_feed_url_rejects_credentials_and_non_public_addresses(url):
+    with pytest.raises(ValueError):
+        public_feed_url(url)
+
+
+def test_public_feed_checks_mixed_dns_and_redirects(monkeypatch):
+    async def run():
+        req = httpx.Request("GET", "https://example.org/feed")
+        lookup = AsyncMock(return_value=[(socket.AF_INET, 1, 6, "", ("1.1.1.1", 443))])
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+        await verify_public_request(req)
+        lookup.return_value.append((socket.AF_INET, 1, 6, "", ("192.168.1.1", 443)))
+        with pytest.raises(ValueError):
+            await verify_public_request(req)
+        with pytest.raises(ValueError):
+            await verify_public_request(httpx.Request("GET", "http://localhost/private"))
+    asyncio.run(run())

@@ -26,6 +26,7 @@ from .errors import HorizonMcpError
 from . import server
 from .horizon_adapter import VALID_SOURCES
 from .service import HorizonPipelineService
+from .sources_admin import BROWSER_PATHS, browser_allowed, register_admin
 
 RunId = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
 Hours = Annotated[int, Field(strict=True, ge=1, le=720)]
@@ -54,7 +55,7 @@ class FixedWorkspaceMCP(FastMCP):
 
 
 class LoopbackAuth:
-    """Keep browser traffic and untrusted Host headers away from all endpoints."""
+    """Limit the page to its own loopback origin. Keep browsers off the MCP endpoint."""
 
     def __init__(self, app: ASGIApp, port: int, token: str):
         self.app = app
@@ -68,7 +69,13 @@ class LoopbackAuth:
             return await self.app(scope, receive, send)
         headers = Headers(scope=scope)
         if (not scope.get("client") or scope["client"][0] != "127.0.0.1"
-                or headers.getlist("host") != [self.host] or "origin" in headers):
+                or headers.getlist("host") != [self.host]):
+            return await JSONResponse({"error": "forbidden"}, 403)(scope, receive, send)
+        if scope["path"] in BROWSER_PATHS:
+            if not browser_allowed(scope["path"], scope["method"], headers, self.host):
+                return await JSONResponse({"error": "forbidden"}, 403)(scope, receive, send)
+            return await self.app(scope, receive, send)
+        if "origin" in headers:
             return await JSONResponse({"error": "forbidden"}, 403)(scope, receive, send)
         if scope["path"] not in PUBLIC_PATHS:
             values = headers.getlist("authorization")
@@ -101,6 +108,7 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
     )
     writing = asyncio.Lock()
     started = time.monotonic()
+    register_admin(mcp, root, writing)
 
     # Use the same pipeline and response envelopes as stdio. Bind both paths even
     # for existing stages: metadata can refer to an older immutable release.
