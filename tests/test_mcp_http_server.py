@@ -100,6 +100,23 @@ def test_auth_file_errors_are_private(client, monkeypatch):
     assert any("horizon-chatgpt login" in message for message in config["warnings"])
 
 
+def test_x_only_exposes_safe_metadata(client, tmp_path, monkeypatch):
+    path = tmp_path / "data/config.json"
+    payload = json.loads(path.read_text())
+    payload["sources"]["twitter"] = {"mode": "octoscope", "users": ["example"]}
+    path.write_text(json.dumps(payload))
+
+    async def revoked(request):
+        assert request == {"action": "status"}
+        raise RuntimeError("VAULT_GRANT_REQUIRED")
+
+    monkeypatch.setattr("src.scrapers.octoscope.query_reader", revoked)
+    config = call(client, "hz_validate_config", sources=["twitter"])
+    assert config["octoscope_x"] == {"authorized": False, "code": "VAULT_GRANT_REQUIRED"}
+    assert "OctoScope: VAULT_GRANT_REQUIRED" in config["warnings"]
+    assert "octoscope_x" not in call(client, "hz_validate_config", sources=["rss"])
+
+
 @pytest.mark.parametrize("args", [
     {"horizon_path": "/some/path"}, {"config_path": "my-config"}, {"sources": ["unknown"]},
     {"hours": 0}, {"hours": 721}, {"run_id": "../no"}, {"run_id": "a/b"},

@@ -459,7 +459,8 @@ class TelegramConfig(BaseModel):
 class TwitterConfig(BaseModel):
     """Twitter source configuration.
 
-    Two modes are supported:
+    Three modes are supported:
+    - "octoscope": Local read-only X reader with scoped Cookie Vault access
     - "apify": Use Apify scweet actor (requires APIFY_TOKEN, more reliable)
     - "playwright": Use Playwright + browser cookies (free, no token needed)
 
@@ -467,7 +468,7 @@ class TwitterConfig(BaseModel):
     """
 
     enabled: bool = True
-    mode: Literal["apify", "playwright"] = "apify"
+    mode: Literal["apify", "playwright", "octoscope"] = "apify"
     users: List[str] = Field(default_factory=list)
     keywords: List[str] = Field(default_factory=list)
     fetch_limit: int = 10

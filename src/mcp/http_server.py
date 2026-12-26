@@ -137,7 +137,7 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
                 data["ai"]["auth"] = {key: bool(auth.get(key)) for key in ("connected", "plan_usage")}
                 data["warnings"] = [
                     warning for warning in data["warnings"]
-                    if warning.startswith(("ChatGPT plan usage is not connected", "GITHUB_TOKEN is not set"))
+                    if warning.startswith(("ChatGPT plan usage is not connected", "GITHUB_TOKEN is not set", "OctoScope: "))
                 ]
         reply["data"] = public_result(reply["data"])
         return reply

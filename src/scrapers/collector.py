@@ -17,6 +17,7 @@ from .gdelt import GDELTScraper
 from .github import GitHubScraper
 from .google_news import GoogleNewsScraper
 from .hackernews import HackerNewsScraper
+from .octoscope import OctoScopeScraper
 from .openbb import OpenBBScraper
 from .reddit import RedditScraper
 from .rss import RSSScraper
@@ -147,7 +148,9 @@ class SourceCollector:
                 case SourceType.TELEGRAM:
                     yield "Telegram", TelegramScraper(source, client)
                 case SourceType.TWITTER:
-                    if source.mode == "playwright":
+                    if source.mode == "octoscope":
+                        yield "Twitter", OctoScopeScraper(source, client)
+                    elif source.mode == "playwright":
                         yield "Twitter", TwitterPlaywrightScraper(source)
                     else:
                         yield "Twitter", TwitterScraper(source, client)

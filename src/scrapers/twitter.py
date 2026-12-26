@@ -42,6 +42,8 @@ async def expand_twitter_discussions(
 
     if log:
         log(f"{icons['discussion']} Fetching reply text for {len(tweets)} Twitter items...")
+    if config.mode == "octoscope":
+        return []
     if config.mode == "playwright":
         if log:
             log("   [yellow]Reply expansion not yet supported in Playwright mode.[/yellow]")

@@ -240,6 +240,7 @@ class HorizonPipelineService:
         warnings: list[str] = []
         missing_env: list[str] = []
         auth_status: dict | None = None
+        twitter_access: dict | None = None
         enabled_sources = get_enabled_sources(ctx.config)
         models = configured_models(ctx.config.ai)
         primary = models[0]
@@ -262,6 +263,12 @@ class HorizonPipelineService:
                     continue
                 if key not in missing_env and not os.getenv(key):
                     missing_env.append(key)
+
+            if "twitter" in enabled_sources and ctx.config.sources.twitter.mode == "octoscope":
+                from ..scrapers.octoscope import reader_status
+                twitter_access = await reader_status()
+                if not twitter_access["authorized"]:
+                    warnings.append("OctoScope: " + twitter_access.get("code", "VAULT_GRANT_REQUIRED"))
 
             if "github" in enabled_sources and not os.getenv("GITHUB_TOKEN"):
                 warnings.append("GITHUB_TOKEN is not set; GitHub fetching may hit strict rate limits.")
@@ -300,6 +307,7 @@ class HorizonPipelineService:
                 "default_group_limit": ctx.config.digest.default_group_limit,
             },
             "enabled_sources": enabled_sources,
+            **({"octoscope_x": twitter_access} if twitter_access is not None else {}),
             "processing": {
                 "profiles_dir": ctx.config.processing.profiles_dir,
                 "default_profile": ctx.config.processing.default_profile,
