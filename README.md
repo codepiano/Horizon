@@ -131,7 +131,7 @@ Pin a profile to a source, pass a candidate list, or let AI choose automatically
 | **RSS / Atom** | Any RSS or Atom feed (with optional full-text extraction) | — |
 | **Reddit** | Subreddits + user posts | Yes (top N comments) |
 | **Telegram** | Public channel messages | — |
-| **Twitter / X** | User timelines (Apify or [Playwright](docs/twitter-cookies.md)); keyword searches (Apify only) | Top N replies (Apify only) |
+| **Twitter / X** | Timelines and keyword searches via [OctoScope](SERVICE.md#x-账号和关键词) or Apify, timelines via [Playwright](docs/twitter-cookies.md) | Top N replies (Apify only) |
 | **GitHub** | User events, repo releases & Trending | — |
 | **OpenBB** | Financial company news by watchlist/provider | — |
 | **GDELT** | News matching a search query | — |

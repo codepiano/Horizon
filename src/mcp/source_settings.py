@@ -11,6 +11,7 @@ from copy import deepcopy
 import re
 
 from ..models import Config
+from ..scrapers.octoscope_search import MAX_QUERIES, validate_queries
 from ..scrapers.public_feed import public_feed_url
 
 
@@ -66,7 +67,10 @@ FIELDS = {
     "github": {},
     "reddit": {"enabled": ON},
     "telegram": {"enabled": ON},
-    "twitter": {"fetch_limit": number("每个账号最多读取", 5, 1, 30), "profile": PROFILE, "enabled": ON},
+    "twitter": {"fetch_limit": number("每个账号或关键词最多读取", 5, 1, 30), "profile": PROFILE,
+                "keywords": dict(type="lines", label=f"关键词搜索（每行一条，最多 {MAX_QUERIES} 条）",
+                                 default=[], placeholder='人工智能 lang:zh\n"open source" from:OpenAI'),
+                "enabled": ON},
     "google_news": {"query": QUERY,
                     "ceid": select("新闻版本", {key: label for key, (_, label) in EDITIONS.items()}, "CN:zh-Hans"),
                     "max_results": number("最多读取", 5), "profile": PROFILE, "enabled": ON},
@@ -100,6 +104,13 @@ ROWS = {
 def check_field(spec, value, *, optional=False):
     label = spec["label"]
     match spec["type"]:
+        case "lines":
+            if not isinstance(value, list):
+                raise InvalidSettings("请按行填写关键词。")
+            try:
+                return validate_queries(value)
+            except ValueError:
+                raise InvalidSettings(f"最多填写 {MAX_QUERIES} 条不同的搜索式，每条 1–512 个字符，不能以减号开头或含环境变量。") from None
         case "checkbox":
             if type(value) is not bool:
                 raise InvalidSettings("开关值无效。")
@@ -168,7 +179,7 @@ def settings_view(kind: str, config: Config, present: bool) -> dict:
         return {**{key: spec["default"] for key, spec in FIELDS[kind].items()},
                 **({"entries": []} if kind in ROWS else {}), "enabled": False}
     raw = [m.model_dump(mode="json") for m in model] if kind in LISTS else model.model_dump(mode="json")
-    if ((kind == "twitter" and (raw["mode"] != "octoscope" or raw["keywords"]))
+    if ((kind == "twitter" and raw["mode"] != "octoscope")
             or (kind == "reddit" and (raw["users"] or (raw["subreddits"] and raw["mode"] != "public_index")))
             or (kind == "openbb" and raw["filings_provider"] != "sec")):
         raise InvalidSettings("此来源使用高级配置。")
@@ -304,7 +315,8 @@ def update_source(payload: dict, kind: str, settings: dict) -> dict:
         sources[kind] = rows
     else:
         if kind in NESTED:
-            if fields["enabled"] and not any(kind == "twitter" or row["enabled"] for row in rows):
+            has_targets = (rows or fields["keywords"]) if kind == "twitter" else any(row["enabled"] for row in rows)
+            if fields["enabled"] and not has_targets:
                 raise InvalidSettings("请至少启用一条订阅，或关闭此来源。")
             fields[NESTED[kind]] = rows
         if kind == "twitter":

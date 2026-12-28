@@ -264,7 +264,8 @@ class HorizonPipelineService:
                 if key not in missing_env and not os.getenv(key):
                     missing_env.append(key)
 
-            if "twitter" in enabled_sources and ctx.config.sources.twitter.mode == "octoscope":
+            if ("twitter" in enabled_sources and ctx.config.sources.twitter.mode == "octoscope"
+                    and ctx.config.sources.twitter.users):
                 from ..scrapers.octoscope import reader_status
                 twitter_access = await reader_status()
                 if not twitter_access["authorized"]:

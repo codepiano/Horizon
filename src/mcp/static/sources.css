@@ -20,18 +20,19 @@ body, h1, h2, p { margin: 0; }
 body:has(dialog[open]) { overflow: hidden; }
 [hidden] { display: none !important; }
 a { color: inherit; text-decoration: none; }
-button, input, select { font: inherit; color: inherit; margin: 0; }
+button, input, textarea, select { font: inherit; color: inherit; margin: 0; }
 button, select { cursor: pointer; }
 button { padding: 0; border: 0; background: none; font-weight: 500; }
-button, a, input, select { transition: border-color .14s, background-color .14s, color .14s, box-shadow .14s; }
-button:disabled, select:disabled, input:disabled { cursor: not-allowed; opacity: .5; }
+button, a, input, textarea, select { transition: border-color .14s, background-color .14s, color .14s, box-shadow .14s; }
+button:disabled, select:disabled, textarea:disabled, input:disabled { cursor: not-allowed; opacity: .5; }
 :focus-visible { outline: 3px solid #83cabe; outline-offset: 3px; }
-input:not([type="checkbox"]), select {
+input:not([type="checkbox"]), textarea, select {
   min-width: 0; width: 100%; height: 39px; padding: 0 12px; background: #fff;
   border: 1px solid #cdd8d9; border-radius: var(--radius); font-weight: 400; line-height: 1.4;
 }
-input::placeholder { color: #7b888e; }
-input:not([type="checkbox"]):focus, select:focus {
+textarea { height: auto; resize: vertical; min-height: 84px; padding-block: 9px; }
+input::placeholder, textarea::placeholder { color: #7b888e; }
+input:not([type="checkbox"]):focus, textarea:focus, select:focus {
   outline: 0; border-color: var(--focus); box-shadow: 0 0 0 3px #c5e7df99;
 }
 input:user-invalid { border-color: var(--danger); }
@@ -156,6 +157,7 @@ h2 { font-size: 20px; line-height: 1.45; font-weight: 650; }
 .icon-button:hover { color: var(--ink); background: var(--soft); }
 .dialog-content { overflow: auto; min-height: 0; padding: 21px 26px 24px; }
 .help, .small p { color: var(--muted); line-height: 1.7; }
+.small p { overflow-wrap: anywhere; }
 .small p + p { margin-top: 10px; }
 #info:has(ol) { display: flex; flex-direction: column; width: min(640px, calc(100vw - 64px)); }
 #info:not([open]) { display: none; }
@@ -166,7 +168,7 @@ h2 { font-size: 20px; line-height: 1.45; font-weight: 650; }
 .field-grid { display: grid; gap: 14px 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; }
 #main-fields:not(:empty) { margin-top: 17px; }
 .field { display: grid; gap: 6px; color: #32464d; font-size: 13px; font-weight: 550; min-width: 0; }
-.field input, .field select { font-size: 14px; }
+.field input, .field textarea, .field select { font-size: 14px; }
 .wide { grid-column: 1 / -1; }
 .check { display: flex; align-items: center; align-self: end; font-size: 14px; gap: 9px; cursor: pointer; font-weight: 450; min-height: 39px; }
 .check input { appearance: none; width: 34px; height: 20px; border-radius: 20px; background: #aab7be; cursor: pointer; padding: 3px; flex: none; }

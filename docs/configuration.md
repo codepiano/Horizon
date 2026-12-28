@@ -607,7 +607,9 @@ Telegram scraping uses the public web preview at `https://t.me/s/<channel>`, so 
 
 ### Twitter
 
-Both modes fetch user timelines. Only Apify supports keyword searches and fetching reply text.
+All three modes fetch user timelines. OctoScope and Apify also support keyword searches. Only Apify fetches reply text.
+
+- **OctoScope** (`"mode": "octoscope"`) reads up to 20 accounts through the local Cookie Vault reader and up to five independent queries through the loopback `twitter_search` MCP tool. Search uses the logged-in browser via OpenCLI and requests the latest results. The `fetch_limit` applies to each account and query separately (1–30). See the [local service guide](../SERVICE.md#x-账号和关键词).
 
 - **Apify** (default): requires an [Apify](https://apify.com) account. Set `APIFY_TOKEN` in your `.env` file. Usage counts against your Apify credits.
 - **Playwright** (`"mode": "playwright"`): requires a logged-in X account, but no Apify account or fees. See the [Twitter / X Cookie Guide](twitter-cookies.md). The defaults for `cookie_dir` and `cookie_file_pattern` are `data` and `x_cookies_*.json`, respectively.
@@ -634,7 +636,7 @@ Example for Apify:
 ```
 
 - `users` — Twitter screen names to monitor, without the `@` prefix
-- `keywords` — independent X search queries fetched via Apify scweet `source_mode: "search"`. These search beyond the configured `users`; they do not filter those users' timelines. Playwright mode logs a warning and skips keyword fetching.
+- `keywords` — independent X search queries fetched via OctoScope or Apify scweet `source_mode: "search"`. These search beyond the configured `users`; they do not filter those users' timelines. Playwright mode logs a warning and skips keyword fetching.
 - `fetch_limit` — in Apify mode, the requested tweet limit per actor run is `max(100, fetch_limit)`. All configured users share one profile run, and each non-empty keyword query starts a separate search run. This is not a total limit for the Twitter source.
 - `category` — optional tag for balanced digest grouping (applies to all tweets from this source)
 - `fetch_reply_text` — when `true`, fetch actual reply bodies for important tweets and add them to each tweet's `comments` as typed entries (author, text, likes as `score`, reply count as `replies`). AI prompts render them under `--- Top Comments ---` so the AI can factor in community discussion. Disabled by default.

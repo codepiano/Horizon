@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import socket
@@ -203,3 +204,34 @@ def test_public_feed_checks_mixed_dns_and_redirects(monkeypatch):
         with pytest.raises(ValueError):
             await verify_public_request(httpx.Request("GET", "http://localhost/private"))
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("queries", [["--help"], ["a\nb"], ["${SECRET}"], ["   "], ["x", "x"],
+                                     ["😀" * 257], [str(i) for i in range(6)], "query", [1]])
+def test_x_queries_are_validated_before_writing(client, file, queries):
+    before = file.read_bytes()
+    edit = form(client, "twitter")
+    edit["settings"]["keywords"] = queries
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 422
+    assert file.read_bytes() == before
+
+
+def test_x_search_save_and_preview_without_accounts(client, file, monkeypatch):
+    edit = form(client, "twitter")
+    edit["settings"].update(enabled=True, entries=[], keywords=["  AI lang:zh ", "AI from:example"])
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 200
+    saved = json.loads(file.read_text())["sources"]["twitter"]
+    assert saved["users"] == [] and saved["keywords"] == ["AI lang:zh", "AI from:example"]
+    edit = form(client, "twitter")
+    assert edit["settings"]["keywords"] == saved["keywords"]
+    monkeypatch.setattr("src.scrapers.octoscope_search.search", AsyncMock(return_value=[
+        {"id": "1234567890123", "author": "@example", "text": "AI", "publishedAt": datetime.now(timezone.utc).isoformat()}
+    ]))
+    response = client.post("/api/preview", headers=HEADERS, json={
+        "kind": "twitter", "version": edit["version"], "hours": 24,
+    }).json()
+    assert response["count"] == 1 and not response["accounts"]
+    assert response["keywords"] == [{"query": q, "count": 1, "failed": False} for q in saved["keywords"]]
+    assert "AI lang:zh" in response["items"][0]["label"]
+    edit["settings"]["keywords"] = []
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 422

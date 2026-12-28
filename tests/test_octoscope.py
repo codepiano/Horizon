@@ -91,3 +91,52 @@ def test_invalid_handle_cannot_be_passed_to_reader(monkeypatch):
 
     monkeypatch.setattr(octoscope, "query_reader", query)
     assert fetch(["https://x.com/user"]).status == "failure"
+
+
+def test_keyword_search_merges_timelines_and_preserves_query_matches(monkeypatch):
+    tweet_id = "1234567890123456789"
+    stamp = "Mon Dec 21 12:00:00 +0000 2026"
+
+    async def profiles(payload):
+        return {"posts": [{"user": "example", "id": tweet_id, "publishedAt": "2026-12-21T12:00:00Z",
+                           "text": "full post", "originalUser": "alice", "originalId": "42"}]}
+
+    async def search(query, limit):
+        assert limit == 5
+        if query == "unavailable":
+            raise RuntimeError("private details")
+        row = {"id": tweet_id, "author": "@Example", "text": "preview", "truncated": True,
+               "publishedAt": stamp, "url": "https://example.org"}
+        return [row, row, dict(row, id="9876543210123456789", author="@other"),
+                dict(row, id="1234567890", publishedAt="2020-01-01T00:00:00Z"),
+                dict(row, id="1234567891", author="@bad/path")]
+
+    monkeypatch.setattr(octoscope, "query_reader", profiles)
+    monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
+    result = fetch(["example"], keywords=["人工智能 lang:zh", "unavailable", "AI"], fetch_limit=5)
+    assert result.status == "partial_failure" and result.successful == 3
+    assert result.failures == {"search:1": "RuntimeError: X_SEARCH_FAILED"}
+    first, second = result.items
+    assert first.content == "full post" and first.metadata["original_author"] == "alice"
+    assert first.metadata["search_queries"] == second.metadata["search_queries"] == ["人工智能 lang:zh", "AI"]
+    assert second.author == "other" and second.metadata["truncated"]
+    assert str(second.url) == "https://x.com/other/status/9876543210123456789"
+
+
+def test_keyword_only_skips_vault_and_does_not_lose_items_when_profiles_fail(monkeypatch):
+    calls = []
+
+    async def unavailable(payload):
+        calls.append(payload)
+        raise RuntimeError("VAULT_GRANT_REQUIRED")
+
+    async def search(query, limit):
+        return [{"id": "12345678901", "author": "@example", "text": "news", "publishedAt": "2026-12-21T00:00:00Z"}]
+
+    monkeypatch.setattr(octoscope, "query_reader", unavailable)
+    monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
+    assert fetch([], keywords=["AI"]).status == "success"
+    assert not calls
+    result = fetch(["someone"], keywords=["AI"])
+    assert len(calls) == 1 and result.status == "partial_failure" and len(result.items) == 1
+    assert result.items[0].metadata["backend"] == "opencli"

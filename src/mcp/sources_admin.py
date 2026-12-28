@@ -126,7 +126,12 @@ async def preview(payload: dict, kind: str, hours: int) -> dict:
     if any(item.metadata.get("provider") == "google_news_index" for item in outcome.items):
         result["fallback"] = True
     if kind == "twitter":
-        counts = Counter(item.author for item in outcome.items)
+        counts = Counter(item.author for item in outcome.items if item.metadata.get("backend") == "octoscope")
+        hits = Counter(q for item in outcome.items for q in item.metadata.get("search_queries", []))
+        result["keywords"] = [
+            {"query": query, "count": hits[query.strip()], "failed": f"search:{i}" in outcome.failures}
+            for i, query in enumerate(config.sources.twitter.keywords)
+        ]
         result["accounts"] = {u: counts[u.removeprefix("@").lower()] for u in config.sources.twitter.users}
         result["truncated"] = sum(bool(item.metadata.get("truncated")) for item in outcome.items)
         for code in sorted(ERROR_CODES):

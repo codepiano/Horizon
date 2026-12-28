@@ -1,4 +1,4 @@
-"""X timelines from OctoScope's local, read-only JSON reader. No credentials in Horizon."""
+"""Merge OctoScope's account timelines and keyword searches by X post ID."""
 
 from __future__ import annotations
 
@@ -12,9 +12,10 @@ import signal
 
 from ..models import ContentItem, SourceType, TwitterConfig
 from .base import BaseScraper, FetchResult
+from .octoscope_search import fetch_searches
 
 ERROR_CODES = frozenset({
-    "INVALID_QUERY", "VAULT_GRANT_REQUIRED", "VAULT_SCOPE_CHANGED", "VAULT_UNAVAILABLE",
+    "INVALID_QUERY", "X_SEARCH_FAILED", "VAULT_GRANT_REQUIRED", "VAULT_SCOPE_CHANGED", "VAULT_UNAVAILABLE",
     "X_LOGIN_REQUIRED", "X_VERIFICATION_REQUIRED", "X_RATE_LIMITED", "X_PROFILE_UNAVAILABLE",
     "X_PARSE_FAILED", "X_UNAVAILABLE", "READER_UNAVAILABLE", "READER_TIMEOUT",
 })
@@ -82,17 +83,36 @@ class OctoScopeScraper(BaseScraper):
         self.settings = config
 
     async def fetch(self, since: datetime) -> FetchResult:
+        if not self.settings.enabled:
+            return FetchResult()
+        since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+        limit = min(max(self.settings.fetch_limit, 1), 30)
+        profiles, searches = await asyncio.gather(
+            self._profiles(since, limit), fetch_searches(self.settings, since, limit),
+        )
+        # Prefer the account reader's full text and verified repost attribution.
+        by_id = {item.id: item for item in profiles.items}
+        for hit in searches.items:
+            if hit.id not in by_id:
+                by_id[hit.id] = hit
+                profiles.items.append(hit)
+                continue
+            queries = by_id[hit.id].metadata.setdefault("search_queries", [])
+            query = hit.metadata["search_queries"][0]
+            if query not in queries:
+                queries.append(query)
+        profiles.failures.update(searches.failures)
+        profiles.successful += searches.successful
+        return profiles
+
+    async def _profiles(self, since: datetime, limit: int) -> FetchResult:
         result = FetchResult()
         users = list(dict.fromkeys(name.strip().lstrip("@").lower() for name in self.settings.users))
-        if not self.settings.enabled or not users:
+        if not users:
             return result
         if len(users) > 20 or any(not re.fullmatch(r"[a-z0-9_]{1,15}", name) for name in users):
             result.fail("profiles", ValueError("INVALID_QUERY"))
             return result
-        if self.settings.keywords:
-            result.fail("keywords", ValueError("OctoScope mode accepts user timelines only"))
-        since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
-        limit = min(max(self.settings.fetch_limit, 1), 30)
         try:
             reply = await query_reader({"action": "posts", "users": users, "limit": limit,
                                         "since": int(since.timestamp() * 1000)})

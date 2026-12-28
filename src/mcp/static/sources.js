@@ -22,7 +22,7 @@ const catalog = {
     "M4 4h16v13H10l-5 4v-4H4ZM8 9h8m-8 4h5"],
   telegram: ["Telegram", "仅支持公开频道。填写频道名或 @用户名，不需要邀请链接。",
     "M2 11 22 3l-4 18-7-6-4 3 .3-5ZM7.3 13 17 7l-6 8"],
-  twitter: ["X / Twitter", "通过 OctoScope 和 Cookie Vault 只读指定账号的帖子。仅需账号名，不要粘贴 Cookie。最多 20 个账号。",
+  twitter: ["X / Twitter", "账号与关键词可单独或同时订阅。账号通过 Cookie Vault 读取，最多 20 个。关键词通过 OctoScope 的 OpenCLI 使用浏览器登录态，按最新搜索，同一条推文只收录一次。",
     "M4 4h5l11 16h-5ZM4 20l6.5-7.1M13.5 11 20 4"],
   google_news: ["Google 新闻", "按关键词和新闻版本检索。可用 OR 连接同义词，例如「人工智能 OR 开源模型」。",
     "M5 4h15v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8h2zm0 0v14a2 2 0 0 1-2 2M9 8h7M9 12h7m-7 4h4"],
@@ -35,6 +35,7 @@ const codes = {
   VAULT_GRANT_REQUIRED: "没有有效的专用授权，请检查 Cookie Vault。",
   VAULT_SCOPE_CHANGED: "授权范围已变更，采集已停止。请检查 x.com 授权。",
   VAULT_UNAVAILABLE: "暂时无法连接 Cookie Vault。",
+  X_SEARCH_FAILED: "关键词搜索失败，请检查 OctoScope 服务及浏览器中的 X 登录状态。",
   X_LOGIN_REQUIRED: "X 登录已失效或未同步。请登录 X 并同步 Cookie Vault。",
   X_VERIFICATION_REQUIRED: "X 要求验证访问权限，请在浏览器中检查账号。",
   X_RATE_LIMITED: "X 暂时限流，请稍后再试。",
@@ -82,7 +83,11 @@ function describe(g) {
       rows.length && rows.every(r => r.type === "repo_releases") ? "仓库发布" : count("项订阅")];
     case "reddit": return [list(r => "r/" + r.subreddit), "Google 新闻索引"];
     case "telegram": return [list(r => account(r.channel)), "公开频道"];
-    case "twitter": return [list(r => account(r.user)), "每个账号最多 " + s.fetch_limit + " 条"];
+    case "twitter": {
+      const targets = [...rows.map(r => account(r.user)), ...s.keywords];
+      return [targets.join("、") || "暂无订阅",
+        rows.length + " 个账号 · " + s.keywords.length + " 条搜索 · 每项最多 " + s.fetch_limit + " 条"];
+    }
     case "google_news": return [s.query, (g.fields.ceid.options[s.ceid] || "") + " · 最多 " + s.max_results + " 条"];
     case "gdelt": return [s.query, g.fields.language.options[s.language] + " · 最多 " + s.max_records + " 条"];
     case "openbb": return [list(r => r.symbols), "公司新闻" + (s.fetch_filings ? " · SEC 公告" : "")];
@@ -120,7 +125,7 @@ function setView(view) {
   const count = view.groups.filter(g => g.active).length;
   const total = view.groups.reduce((sum, g) => sum + g.active, 0);
   $("counts").textContent = count + " 类已启用 · " + total + " 个订阅目标 · 默认采集最近 " + view.window + " 小时";
-  $("access").textContent = "Cookie Vault · " + (view.access.authorized ? "X 已授权" : "X 待连接");
+  $("access").textContent = "Cookie Vault · " + (view.access.authorized ? "X 账号已授权" : "X 账号待连接");
   $("vault").classList.toggle("warn", !view.access.authorized);
   $("vault").disabled = false;
   $("load-error").hidden = true;
@@ -177,7 +182,7 @@ function vaultInfo() {
     a.authorized ? "已授权 OctoScope 读取 x.com 会话。" + (a.permanent ? "长期有效，可随时手动撤销。" : "") :
       codes[a.code] || "尚未连接，请检查专用授权。",
     check ? resultText(check) : "授权有效期与网站登录状态相互独立。试采 X 可检查当前登录是否能读取帖子。",
-    "在 Cookie Vault 的 Agent 授权中撤销「OctoScope · Horizon X」即可停止后续访问。Horizon 不保存 Cookie。",
+    "撤销「OctoScope · Horizon X」授权可停止账号读取。关键词搜索使用浏览器登录态，移除关键词或停用 X 信息源可停止搜索。",
   ]);
 }
 
@@ -202,6 +207,7 @@ function checkResult(g) {
     result.checkedAt && new Date(result.checkedAt).toLocaleString("zh-CN"), resultText(result),
     result.accounts && result.status !== "failure" && Object.entries(result.accounts)
       .map(([u, n]) => account(u) + " " + n + " 条").join("，"),
+    ...(result.keywords || []).map(k => "搜索「" + k.query + "」 · " + (k.failed ? "读取失败" : k.count + " 条")),
     result.truncated > 0 && result.truncated + " 条仅取得截短文本。",
     result.fallback && "本次包含 Google 新闻补查结果。",
     g.kind === "reddit" && "公开索引不包含投票和评论。",
@@ -233,7 +239,11 @@ function render() {
     title.title = main;
     target.append(title);
     if (sub) target.append(el("span", "meta ellipsis", sub));
-    const access = el("td", "", g.kind === "twitter" ? "Cookie Vault" : g.kind === "reddit" ? "公开索引" : "公开");
+    const access = el("td", "", g.kind === "reddit" ? "公开索引" : "公开");
+    if (g.kind === "twitter") {
+      access.textContent = g.locked ? "高级配置" : g.settings.keywords.length ? "OpenCLI" : "Cookie Vault";
+      if (g.settings?.keywords.length && g.settings.entries.length) access.append(el("div", "meta", "Cookie Vault"));
+    }
     const status = el("td");
     status.append(el("span", "pill" + (g.active ? " enabled" : ""), g.active ? "已启用" : "已停用"));
     const outcome = el("td");
@@ -334,15 +344,21 @@ function fields(node, specs, values, prefix) {
   for (const [key, spec] of Object.entries(specs)) {
     const checkbox = spec.type === "checkbox";
     const label = el("label", checkbox ? "field check" : "field");
-    if (["user", "url", "query", "news_fallback"].includes(key) || (editing.kind === "rss" && key === "name")) {
+    if (spec.type === "lines" || ["user", "url", "query", "news_fallback"].includes(key) || (editing.kind === "rss" && key === "name")) {
       label.classList.add("wide");
     }
     const caption = el("span", "", spec.label);
-    const control = el(spec.type === "select" ? "select" : "input");
+    const control = el(spec.type === "lines" ? "textarea" : spec.type === "select" ? "select" : "input");
     control.name = prefix + key;
     control.id = "setting-" + control.name;
     label.htmlFor = control.id;
-    if (spec.type === "select") {
+    if (spec.type === "lines") {
+      control.rows = 3;
+      control.value = values[key].join("\n");
+      control.placeholder = spec.placeholder;
+      control.spellcheck = false;
+      label.append(caption, control);
+    } else if (spec.type === "select") {
       const wrap = el("span", "select-wrap");
       for (const [value, text] of Object.entries(spec.options)) control.add(new Option(text, value));
       control.value = values[key];
@@ -370,7 +386,8 @@ function fields(node, specs, values, prefix) {
     }
     form.set(key, {label, control, caption});
     control.addEventListener(spec.type === "select" || checkbox ? "change" : "input", () => {
-      values[key] = checkbox ? control.checked : spec.type === "number" ? control.valueAsNumber : control.value;
+      values[key] = spec.type === "lines" ? control.value.split("\n").map(line => line.trim()).filter(Boolean)
+        : checkbox ? control.checked : spec.type === "number" ? control.valueAsNumber : control.value;
       if (key === "type") githubFields(true);
       editState();
     });
@@ -431,7 +448,7 @@ function openEditor(group) {
   $("edit-title").textContent = "配置 " + nameOf(group);
   $("edit-icon").replaceChildren(mark(group.kind));
   $("edit-help").textContent = catalog[group.kind][1];
-  if (group.kind === "twitter" && !state.access.authorized) {
+  if (group.kind === "twitter" && draft.entries.length && !state.access.authorized) {
     $("edit-help").textContent += " " + (codes[state.access.code] || "X 尚未授权。");
   }
   $("main-fields").replaceChildren();

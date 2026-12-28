@@ -462,11 +462,11 @@ class TwitterConfig(BaseModel):
     """Twitter source configuration.
 
     Three modes are supported:
-    - "octoscope": Local read-only X reader with scoped Cookie Vault access
+    - "octoscope": Local X timelines via Cookie Vault and keyword search via OpenCLI
     - "apify": Use Apify scweet actor (requires APIFY_TOKEN, more reliable)
     - "playwright": Use Playwright + browser cookies (free, no token needed)
 
-    `keywords` uses Apify search mode. Playwright logs a warning and skips them.
+    `keywords` uses Apify or local OctoScope search. Playwright logs a warning and skips them.
     """
 
     enabled: bool = True
