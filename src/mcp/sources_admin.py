@@ -42,6 +42,7 @@ CACHE_HEADERS = {
                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 }
 MAX_BODY = 96 * 1024
+PREVIEW_SECONDS = 165
 
 
 def browser_allowed(path: str, method: str, headers: Headers, host: str) -> bool:
@@ -83,7 +84,7 @@ async def read_body(request: Request) -> dict:
     data = bytearray()
     async for chunk in request.stream():
         if len(data) + len(chunk) > MAX_BODY:
-            raise InvalidSettings("配置内容过长，请减少订阅数量。")
+            raise InvalidSettings(f"本次配置请求超过 {MAX_BODY // 1024} KiB，请缩短内容。")
         data.extend(chunk)
     try:
         body = json.loads(data)
@@ -110,10 +111,15 @@ async def preview(payload: dict, kind: str, hours: int) -> dict:
     if kind == "rss":
         for feed in config.sources.rss:
             feed.public_only = True
-    collector = SourceCollector(config, Console(file=io.StringIO()), {"fetch": "", "detail": "", "warning": ""})
+    # The X scraper enforces this deadline separately on its two branches
+    # so an interrupted search cannot discard completed queries or timelines.
+    local_x = kind == "twitter" and config.sources.twitter.mode == "octoscope"
+    deadline = asyncio.get_running_loop().time() + PREVIEW_SECONDS
+    collector = SourceCollector(config, Console(file=io.StringIO()), {"fetch": "", "detail": "", "warning": ""},
+                                x_preview_deadline=deadline if local_x else None)
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
     try:
-        report = await asyncio.wait_for(collector.fetch(cutoff), timeout=165)
+        report = await asyncio.wait_for(collector.fetch(cutoff), timeout=None if local_x else PREVIEW_SECONDS)
     except asyncio.TimeoutError:
         return {"status": "failure", "count": 0, "code": "TIMEOUT"}
     outcome, = report.outcomes
@@ -128,10 +134,19 @@ async def preview(payload: dict, kind: str, hours: int) -> dict:
     if kind == "twitter":
         counts = Counter(item.author for item in outcome.items if item.metadata.get("backend") == "octoscope")
         hits = Counter(q for item in outcome.items for q in item.metadata.get("search_queries", []))
-        result["keywords"] = [
-            {"query": query, "count": hits[query.strip()], "failed": f"search:{i}" in outcome.failures}
-            for i, query in enumerate(config.sources.twitter.keywords)
-        ]
+        result["keywords"] = []
+        for i, query in enumerate(config.sources.twitter.keywords):
+            error = outcome.failures.get(f"search:{i}", "")
+            if "X_PREVIEW_TIMEOUT" in error:
+                result["unfinished"] = len(config.sources.twitter.keywords) - i
+                result["failed"] = sum("X_PREVIEW_TIMEOUT" not in reason for reason in outcome.failures.values())
+            if result.get("unfinished"):
+                entry = {"query": query, "count": None, "failed": False, "unfinished": True}
+            else:
+                entry = {"query": query, "count": hits[query.strip()], "failed": bool(error)}
+                if "X_SEARCH_TIMEOUT" in error:
+                    entry["timedOut"] = True
+            result["keywords"].append(entry)
         result["accounts"] = {u: counts[u.removeprefix("@").lower()] for u in config.sources.twitter.users}
         result["truncated"] = sum(bool(item.metadata.get("truncated")) for item in outcome.items)
         for code in sorted(ERROR_CODES):

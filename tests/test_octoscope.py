@@ -3,6 +3,8 @@
 import asyncio
 from datetime import datetime, timezone
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -140,3 +142,66 @@ def test_keyword_only_skips_vault_and_does_not_lose_items_when_profiles_fail(mon
     result = fetch(["someone"], keywords=["AI"])
     assert len(calls) == 1 and result.status == "partial_failure" and len(result.items) == 1
     assert result.items[0].metadata["backend"] == "opencli"
+
+
+def test_octoscope_search_abort_is_a_single_timeout_not_a_preview_deadline(monkeypatch):
+    session = AsyncMock()
+    session.call_tool.side_effect = [
+        SimpleNamespace(isError=True, structuredContent={"error": {"code": "SEARCH_ABORTED"}}),
+        SimpleNamespace(isError=False, structuredContent={"status": "completed", "provider": "opencli", "items": []}),
+    ]
+    transport = MagicMock()
+    transport.return_value.__aenter__.return_value = (None, None, None)
+    client = MagicMock()
+    client.return_value.__aenter__.return_value = session
+    monkeypatch.setattr("src.scrapers.octoscope_search.streamable_http_client", transport)
+    monkeypatch.setattr("src.scrapers.octoscope_search.ClientSession", client)
+    result = fetch([], keywords=["first", "second"])
+    assert result.failures == {"search:0": "TimeoutError: X_SEARCH_TIMEOUT"}
+    assert result.successful == 1 and session.call_tool.await_count == 2
+
+
+def test_many_keywords_continue_past_single_request_timeout(monkeypatch):
+    keywords = [f"query {i}" for i in range(80)]
+    calls = []
+
+    async def search(query, limit):
+        calls.append((query, limit))
+        if query == keywords[5]:
+            raise TimeoutError("private details")
+        return [{"id": "123456789012345", "author": "writer", "text": "body",
+                 "publishedAt": "2026-12-21T00:00:00Z"}]
+
+    monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
+    result = fetch([], keywords=keywords, fetch_limit=1)
+    assert calls == [(q, 1) for q in keywords]
+    assert result.successful == 79 and result.status == "partial_failure"
+    assert result.failures == {"search:5": "TimeoutError: X_SEARCH_TIMEOUT"}
+    assert len(result.items) == 1
+    assert result.items[0].metadata["search_queries"] == keywords[:5] + keywords[6:]
+
+
+def test_preview_deadline_never_starts_another_query_and_external_cancel_propagates(monkeypatch):
+    async def run():
+        calls = []
+        entered = asyncio.Event()
+
+        async def search(query, limit):
+            calls.append(query)
+            entered.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
+        source = TwitterConfig(mode="octoscope", keywords=["first", "second"])
+        expired = octoscope.OctoScopeScraper(source, None, preview_deadline=asyncio.get_running_loop().time())
+        result = await expired.fetch(SINCE)
+        assert result.failures == {"search:0": "TimeoutError: X_PREVIEW_TIMEOUT"}
+        assert not calls
+        task = asyncio.create_task(octoscope.OctoScopeScraper(source, None).fetch(SINCE))
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert calls == ["first"]
+
+    asyncio.run(run())

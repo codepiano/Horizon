@@ -12,16 +12,11 @@ from mcp.client.streamable_http import streamable_http_client
 from ..models import ContentItem, SourceType, TwitterConfig
 from .base import FetchResult
 
-# Searches run sequentially, in parallel with the account reader. Keep their
-# combined deadline below the 165-second source preview budget.
-MAX_QUERIES = 5
 ENDPOINT = "http://127.0.0.1:3147/mcp"
 
 
 def validate_queries(values: list[str]) -> list[str]:
-    if len(values) > MAX_QUERIES:
-        raise ValueError("INVALID_QUERY")
-    queries = []
+    queries: dict[str, None] = {}
     for raw in values:
         if not isinstance(raw, str) or re.search(r"[\x00-\x1f\x7f]|\$\{", raw):
             raise ValueError("INVALID_QUERY")
@@ -29,8 +24,8 @@ def validate_queries(values: list[str]) -> list[str]:
         if (not query or query.startswith("-") or len(query.encode("utf-16-le")) > 1024
                 or query in queries):
             raise ValueError("INVALID_QUERY")
-        queries.append(query)
-    return queries
+        queries[query] = None
+    return list(queries)
 
 
 async def search(query: str, limit: int) -> list[dict]:
@@ -43,6 +38,8 @@ async def search(query: str, limit: int) -> list[dict]:
                     "query": query, "limit": limit, "product": "live",
                 })
     data = reply.structuredContent or {}
+    if reply.isError and (data.get("error") or {}).get("code") == "SEARCH_ABORTED":
+        raise TimeoutError("X_SEARCH_TIMEOUT")
     if (reply.isError or data.get("status") != "completed" or data.get("provider") != "opencli"
             or not isinstance(data.get("items"), list)):
         raise ValueError("X_SEARCH_FAILED")
@@ -80,24 +77,37 @@ def search_item(row: dict, since: datetime, settings: TwitterConfig) -> ContentI
     )
 
 
-async def fetch_searches(settings: TwitterConfig, since: datetime, limit: int) -> FetchResult:
+async def fetch_searches(
+    settings: TwitterConfig, since: datetime, limit: int, *, preview_deadline: float | None = None,
+) -> FetchResult:
     result = FetchResult()
     try:
         queries = validate_queries(settings.keywords)
     except ValueError:
         result.fail("keywords", ValueError("INVALID_QUERY"))
         return result
-    for index, query in enumerate(queries):
-        try:
-            rows = await search(query, limit)
-        except Exception:
-            # Neither queries nor raw MCP/HTTP errors belong in failure logs.
-            result.fail(f"search:{index}", RuntimeError("X_SEARCH_FAILED"))
-            continue
-        result.successful += 1
-        for row in rows:
-            item = search_item(row, since, settings)
-            if item:
-                item.metadata["search_queries"] = [query]
-                result.items.append(item)
+    # The preview shares one clock across queries. A timeout on an individual
+    # request is recoverable, while expiration of the preview stops new calls.
+    try:
+        async with asyncio.timeout_at(preview_deadline):
+            for index, query in enumerate(queries):
+                if preview_deadline is not None and asyncio.get_running_loop().time() >= preview_deadline:
+                    raise TimeoutError
+                try:
+                    rows = await search(query, limit)
+                except (TimeoutError, httpx.TimeoutException):
+                    result.fail(f"search:{index}", TimeoutError("X_SEARCH_TIMEOUT"))
+                    continue
+                except Exception:
+                    # Do not log queries, HTTP details or credentials.
+                    result.fail(f"search:{index}", RuntimeError("X_SEARCH_FAILED"))
+                    continue
+                result.successful += 1
+                for row in rows:
+                    item = search_item(row, since, settings)
+                    if item:
+                        item.metadata["search_queries"] = [query]
+                        result.items.append(item)
+    except TimeoutError:
+        result.fail(f"search:{index}", TimeoutError("X_PREVIEW_TIMEOUT"))
     return result

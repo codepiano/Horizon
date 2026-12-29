@@ -126,7 +126,7 @@ def item_view(row: dict, full=False) -> dict:
         author = "@" + author.lstrip("@")
         queries = meta.get("search_queries")
         if isinstance(queries, list) and queries:
-            label = "搜索 · " + "、".join(text(q, 512) for q in queries[:5])
+            label = "搜索 · " + "、".join(text(q, 512) for q in queries)
     score = analysis.get("score")
     content = text(row.get("content"), 200000)
     summary = text(analysis.get("summary"), 5000)

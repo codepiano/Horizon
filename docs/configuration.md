@@ -609,7 +609,7 @@ Telegram scraping uses the public web preview at `https://t.me/s/<channel>`, so 
 
 All three modes fetch user timelines. OctoScope and Apify also support keyword searches. Only Apify fetches reply text.
 
-- **OctoScope** (`"mode": "octoscope"`) reads up to 20 accounts through the local Cookie Vault reader and up to five independent queries through the loopback `twitter_search` MCP tool. Search uses the logged-in browser via OpenCLI and requests the latest results. The `fetch_limit` applies to each account and query separately (1–30). See the [local service guide](../SERVICE.md#x-账号和关键词).
+- **OctoScope** (`"mode": "octoscope"`) reads up to 20 accounts through the local Cookie Vault reader and runs each keyword query through the loopback `twitter_search` MCP tool. Search uses the logged-in browser via OpenCLI and requests the latest results. The `fetch_limit` applies to each account and query separately (1–30). There is no fixed limit on the number of keyword subscriptions. The web preview keeps completed results when its time runs out. Regular collection continues with the next query after an individual search times out. See the [local service guide](../SERVICE.md#x-账号和关键词).
 
 - **Apify** (default): requires an [Apify](https://apify.com) account. Set `APIFY_TOKEN` in your `.env` file. Usage counts against your Apify credits.
 - **Playwright** (`"mode": "playwright"`): requires a logged-in X account, but no Apify account or fees. See the [Twitter / X Cookie Guide](twitter-cookies.md). The defaults for `cookie_dir` and `cookie_file_pattern` are `data` and `x_cookies_*.json`, respectively.

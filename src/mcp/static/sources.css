@@ -159,7 +159,8 @@ h2 { font-size: 20px; line-height: 1.45; font-weight: 650; }
 .help, .small p { color: var(--muted); line-height: 1.7; }
 .small p { overflow-wrap: anywhere; }
 .small p + p { margin-top: 10px; }
-#info:has(ol) { display: flex; flex-direction: column; width: min(640px, calc(100vw - 64px)); }
+#info[open] { display: flex; flex-direction: column; }
+#info:has(ol) { width: min(640px, calc(100vw - 64px)); }
 #info:not([open]) { display: none; }
 #info ol { margin: 15px 0 0; padding: 0; list-style: none; }
 #info li { padding: 14px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

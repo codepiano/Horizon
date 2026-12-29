@@ -35,6 +35,7 @@ const codes = {
   VAULT_GRANT_REQUIRED: "没有有效的专用授权，请检查 Cookie Vault。",
   VAULT_SCOPE_CHANGED: "授权范围已变更，采集已停止。请检查 x.com 授权。",
   VAULT_UNAVAILABLE: "暂时无法连接 Cookie Vault。",
+  X_SEARCH_TIMEOUT: "部分关键词搜索超时，点击结果查看详情。",
   X_SEARCH_FAILED: "关键词搜索失败，请检查 OctoScope 服务及浏览器中的 X 登录状态。",
   X_LOGIN_REQUIRED: "X 登录已失效或未同步。请登录 X 并同步 Cookie Vault。",
   X_VERIFICATION_REQUIRED: "X 要求验证访问权限，请在浏览器中检查账号。",
@@ -187,6 +188,11 @@ function vaultInfo() {
 }
 
 function resultText(result) {
+  if (result.unfinished) {
+    const failed = result.failed ? "另有 " + result.failed + " 项读取失败。" : "";
+    return "试采时间已到，已读取 " + result.count + " 条，" + result.unfinished + " 条搜索未完成。" +
+      failed + "正式采集会处理全部关键词。";
+  }
   if (result.status === "failure") return codes[result.code] || "读取失败，请检查订阅设置或稍后重试。";
   const prefix = "最近 " + result.hours + " 小时";
   if (result.status === "empty") return prefix + "没有符合条件的新内容。";
@@ -198,7 +204,7 @@ function checkResult(g) {
   const result = state.checks.get(g.kind);
   if (state.testing === g.kind) return el("span", "good", "试采中…");
   if (!result) return el("span", "quiet", g.active && !g.locked ? "尚未试采" : "—");
-  const [label, color] = {
+  const [label, color] = result.unfinished ? [result.count + " 条 · 未完成", "warn"] : {
     success: [result.count + " 条", "good"], empty: ["暂无更新", "quiet"],
     partial_failure: [result.count + " 条 · 部分失败", "warn"],
     failure: [result.code?.includes("RATE_LIMITED") ? "暂时限流" : "读取失败", "bad"],
@@ -207,7 +213,8 @@ function checkResult(g) {
     result.checkedAt && new Date(result.checkedAt).toLocaleString("zh-CN"), resultText(result),
     result.accounts && result.status !== "failure" && Object.entries(result.accounts)
       .map(([u, n]) => account(u) + " " + n + " 条").join("，"),
-    ...(result.keywords || []).map(k => "搜索「" + k.query + "」 · " + (k.failed ? "读取失败" : k.count + " 条")),
+    ...(result.keywords || []).map(k => "搜索「" + k.query + "」 · " +
+      (k.unfinished ? "未完成" : k.timedOut ? "搜索超时" : k.failed ? "读取失败" : k.count + " 条")),
     result.truncated > 0 && result.truncated + " 条仅取得截短文本。",
     result.fallback && "本次包含 Google 新闻补查结果。",
     g.kind === "reddit" && "公开索引不包含投票和评论。",
@@ -291,7 +298,7 @@ async function run(groups) {
       notice(nameOf(g) + " · " + resultText(state.checks.get(g.kind)), !!failed);
     } else {
       notice("已试采 " + done + " 类来源，共读取 " + total + " 条。" +
-        (failed ? failed + " 类来源有失败项，点击试采结果查看详情。" : ""), !!failed);
+        (failed ? failed + " 类来源未完成或有失败项，点击试采结果查看详情。" : ""), !!failed);
     }
   } catch (error) {
     notice(error.message, true);
@@ -353,7 +360,7 @@ function fields(node, specs, values, prefix) {
     control.id = "setting-" + control.name;
     label.htmlFor = control.id;
     if (spec.type === "lines") {
-      control.rows = 3;
+      control.rows = Math.max(3, Math.min(values[key].length, 8));
       control.value = values[key].join("\n");
       control.placeholder = spec.placeholder;
       control.spellcheck = false;

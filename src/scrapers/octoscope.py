@@ -15,6 +15,7 @@ from .base import BaseScraper, FetchResult
 from .octoscope_search import fetch_searches
 
 ERROR_CODES = frozenset({
+    "X_SEARCH_TIMEOUT", "X_PREVIEW_TIMEOUT",
     "INVALID_QUERY", "X_SEARCH_FAILED", "VAULT_GRANT_REQUIRED", "VAULT_SCOPE_CHANGED", "VAULT_UNAVAILABLE",
     "X_LOGIN_REQUIRED", "X_VERIFICATION_REQUIRED", "X_RATE_LIMITED", "X_PROFILE_UNAVAILABLE",
     "X_PARSE_FAILED", "X_UNAVAILABLE", "READER_UNAVAILABLE", "READER_TIMEOUT",
@@ -78,9 +79,10 @@ async def reader_status() -> dict:
 
 
 class OctoScopeScraper(BaseScraper):
-    def __init__(self, config: TwitterConfig, http_client):
+    def __init__(self, config: TwitterConfig, http_client, *, preview_deadline: float | None = None):
         super().__init__(config.model_dump(), http_client)
         self.settings = config
+        self.preview_deadline = preview_deadline
 
     async def fetch(self, since: datetime) -> FetchResult:
         if not self.settings.enabled:
@@ -88,7 +90,8 @@ class OctoScopeScraper(BaseScraper):
         since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
         limit = min(max(self.settings.fetch_limit, 1), 30)
         profiles, searches = await asyncio.gather(
-            self._profiles(since, limit), fetch_searches(self.settings, since, limit),
+            self._profiles(since, limit),
+            fetch_searches(self.settings, since, limit, preview_deadline=self.preview_deadline),
         )
         # Prefer the account reader's full text and verified repost attribution.
         by_id = {item.id: item for item in profiles.items}
@@ -99,7 +102,8 @@ class OctoScopeScraper(BaseScraper):
                 continue
             queries = by_id[hit.id].metadata.setdefault("search_queries", [])
             query = hit.metadata["search_queries"][0]
-            if query not in queries:
+            # Each distinct query contributes a contiguous group of hits.
+            if not queries or queries[-1] != query:
                 queries.append(query)
         profiles.failures.update(searches.failures)
         profiles.successful += searches.successful
@@ -114,8 +118,12 @@ class OctoScopeScraper(BaseScraper):
             result.fail("profiles", ValueError("INVALID_QUERY"))
             return result
         try:
-            reply = await query_reader({"action": "posts", "users": users, "limit": limit,
-                                        "since": int(since.timestamp() * 1000)})
+            async with asyncio.timeout_at(self.preview_deadline):
+                reply = await query_reader({"action": "posts", "users": users, "limit": limit,
+                                            "since": int(since.timestamp() * 1000)})
+        except TimeoutError:
+            result.fail("octoscope", TimeoutError("READER_TIMEOUT"))
+            return result
         except (RuntimeError, OSError) as exc:
             result.fail("octoscope", RuntimeError(safe_code(str(exc))))
             return result

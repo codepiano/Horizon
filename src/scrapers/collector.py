@@ -128,10 +128,12 @@ def sub_source_label(item: ContentItem) -> str:
 
 
 class SourceCollector:
-    def __init__(self, config: Config, console: Console, icons: dict[str, str]):
+    def __init__(self, config: Config, console: Console, icons: dict[str, str], *,
+                 x_preview_deadline: float | None = None):
         self.config = config
         self.console = console
         self.icons = icons
+        self.x_preview_deadline = x_preview_deadline
 
     def _scrapers(self, client: httpx.AsyncClient) -> Iterator[tuple[str, BaseScraper]]:
         for name in self.config.sources.enabled_target_counts():
@@ -149,7 +151,7 @@ class SourceCollector:
                     yield "Telegram", TelegramScraper(source, client)
                 case SourceType.TWITTER:
                     if source.mode == "octoscope":
-                        yield "Twitter", OctoScopeScraper(source, client)
+                        yield "Twitter", OctoScopeScraper(source, client, preview_deadline=self.x_preview_deadline)
                     elif source.mode == "playwright":
                         yield "Twitter", TwitterPlaywrightScraper(source)
                     else:

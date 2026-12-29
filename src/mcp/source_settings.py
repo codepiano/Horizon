@@ -11,7 +11,7 @@ from copy import deepcopy
 import re
 
 from ..models import Config
-from ..scrapers.octoscope_search import MAX_QUERIES, validate_queries
+from ..scrapers.octoscope_search import validate_queries
 from ..scrapers.public_feed import public_feed_url
 
 
@@ -68,7 +68,7 @@ FIELDS = {
     "reddit": {"enabled": ON},
     "telegram": {"enabled": ON},
     "twitter": {"fetch_limit": number("每个账号或关键词最多读取", 5, 1, 30), "profile": PROFILE,
-                "keywords": dict(type="lines", label=f"关键词搜索（每行一条，最多 {MAX_QUERIES} 条）",
+                "keywords": dict(type="lines", label="关键词搜索（每行一条）",
                                  default=[], placeholder='人工智能 lang:zh\n"open source" from:OpenAI'),
                 "enabled": ON},
     "google_news": {"query": QUERY,
@@ -110,7 +110,7 @@ def check_field(spec, value, *, optional=False):
             try:
                 return validate_queries(value)
             except ValueError:
-                raise InvalidSettings(f"最多填写 {MAX_QUERIES} 条不同的搜索式，每条 1–512 个字符，不能以减号开头或含环境变量。") from None
+                raise InvalidSettings("每行填写一条不同的搜索式，每条 1–512 个字符，不能以减号开头或含环境变量。") from None
         case "checkbox":
             if type(value) is not bool:
                 raise InvalidSettings("开关值无效。")

@@ -207,7 +207,7 @@ def test_public_feed_checks_mixed_dns_and_redirects(monkeypatch):
 
 
 @pytest.mark.parametrize("queries", [["--help"], ["a\nb"], ["${SECRET}"], ["   "], ["x", "x"],
-                                     ["😀" * 257], [str(i) for i in range(6)], "query", [1]])
+                                     ["😀" * 257], ["x", " x "], "query", [1]])
 def test_x_queries_are_validated_before_writing(client, file, queries):
     before = file.read_bytes()
     edit = form(client, "twitter")
@@ -235,3 +235,60 @@ def test_x_search_save_and_preview_without_accounts(client, file, monkeypatch):
     assert "AI lang:zh" in response["items"][0]["label"]
     edit["settings"]["keywords"] = []
     assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 422
+
+
+def test_many_searches_round_trip_without_losing_accounts_or_late_matches(client, file, monkeypatch):
+    keywords = [f"topic {i}" for i in range(64)]
+    edit = form(client, "twitter")
+    accounts = edit["settings"]["entries"]
+    edit["settings"].update(enabled=True, keywords=keywords)
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 200
+    saved = form(client, "twitter")
+    assert saved["settings"]["keywords"] == keywords and saved["settings"]["entries"] == accounts
+    assert json.loads(file.read_text())["sources"]["twitter"]["keywords"] == keywords
+    monkeypatch.setattr("src.scrapers.octoscope.query_reader", AsyncMock(return_value={"posts": []}))
+    search = AsyncMock(return_value=[{"id": "123456789012345", "author": "example", "text": "body",
+                                     "publishedAt": datetime.now(timezone.utc).isoformat()}])
+    monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
+    report = client.post("/api/preview", headers=HEADERS, json={
+        "kind": "twitter", "version": saved["version"], "hours": 24,
+    }).json()
+    assert report["status"] == "success" and report["count"] == 1
+    assert [call.args[0] for call in search.await_args_list] == keywords
+    assert len(report["keywords"]) == 64
+    assert report["items"][0]["label"].endswith(keywords[-1])
+
+
+def test_preview_timeout_preserves_accounts_and_completed_searches(client, file, monkeypatch):
+    keywords = [f"topic {i}" for i in range(9)]
+    edit = form(client, "twitter")
+    user = edit["settings"]["entries"][0]["user"]
+    edit["settings"].update(enabled=True, keywords=keywords)
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 200
+    saved = file.read_bytes()
+    stamp = datetime.now(timezone.utc).isoformat()
+    monkeypatch.setattr("src.scrapers.octoscope.query_reader", AsyncMock(return_value={"posts": [
+        {"user": user, "id": "123456789012345", "text": "account", "publishedAt": stamp}
+    ]}))
+    calls = []
+
+    async def search(query, limit):
+        calls.append(query)
+        if query == keywords[1]:
+            raise TimeoutError("private message")
+        if query == keywords[6]:
+            await asyncio.Event().wait()
+        return [{"id": "123456789012346", "author": "example", "text": "search", "publishedAt": stamp}]
+
+    monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
+    monkeypatch.setattr("src.mcp.sources_admin.PREVIEW_SECONDS", 0.5)
+    report = client.post("/api/preview", headers=HEADERS, json={
+        "kind": "twitter", "version": form(client, "twitter")["version"], "hours": 24,
+    }).json()
+    assert report["status"] == "partial_failure" and report["count"] == 2
+    assert calls == keywords[:7] and report["accounts"][user] == 1
+    assert report["failed"] == 1 and report["unfinished"] == 3
+    assert report["keywords"][1]["timedOut"] and report["keywords"][5]["count"] == 1
+    assert all(k["unfinished"] and not k["failed"] and k["count"] is None for k in report["keywords"][6:])
+    assert "private message" not in str(report)
+    assert file.read_bytes() == saved
