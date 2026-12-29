@@ -13,6 +13,7 @@ from starlette.requests import Request
 
 from ..ai.errors import AIProviderUnavailableError
 from ..models import Config
+from ..scrapers.pool import report_progress
 from .errors import HorizonMcpError
 from .reading import ReadingRoom
 from .run_store import STAGES, RunStore
@@ -27,16 +28,19 @@ logger = logging.getLogger(__name__)
 class ReaderJobs:
     """Runs and reports are persistent. Only the active job needs a live server."""
 
-    def __init__(self, root: Path, writing: asyncio.Lock, pipeline: HorizonPipelineService):
+    def __init__(self, root: Path, writing: asyncio.Lock, pipeline: HorizonPipelineService, collections=None):
         self.room = ReadingRoom(root)
         self.config = root / "data/config.json"
         self.workspace = {"horizon_path": str(root), "config_path": str(self.config)}
         self.writing = writing
         self.pipeline = pipeline
+        self.collections = collections
         self.job = None
         self.task = None
 
     def status(self):
+        if self.collections and self.collections.active:
+            return {"busy": True, "job": None, "pool": self.collections.active["pool"]}
         return {"busy": self.writing.locked(), "job": self.job}
 
     def settings(self):
@@ -101,7 +105,8 @@ class ReaderJobs:
         try:
             if job["action"] == "collect":
                 selection = [job["source"]] if job["source"] else None
-                result = await self.pipeline.fetch_items(hours=job["hours"], sources=selection, **args)
+                with report_progress(job.setdefault("pool", {})):
+                    result = await self.pipeline.fetch_items(hours=job["hours"], sources=selection, **args)
                 job.update(count=result["fetched"], partial=result["fetch_status"] == "partial_failure")
                 if result["fetch_status"] == "failure":
                     job.update(status="failed", error="本次所有信息源都读取失败，请检查信息源和登录状态。")
@@ -146,8 +151,8 @@ class ReaderJobs:
             self.writing.release()
 
 
-def register_reader(mcp, root: Path, writing: asyncio.Lock, pipeline: HorizonPipelineService):
-    jobs = ReaderJobs(root, writing, pipeline)
+def register_reader(mcp, root: Path, writing: asyncio.Lock, pipeline: HorizonPipelineService, collections=None):
+    jobs = ReaderJobs(root, writing, pipeline, collections)
     routes = {"/api/library": jobs.library, "/api/results": jobs.room.results,
               "/api/item": jobs.room.item, "/api/digest": jobs.room.digest}
 

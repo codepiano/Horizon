@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import re
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import List, Optional
 from email.utils import parsedate_to_datetime
@@ -17,6 +18,7 @@ import feedparser
 
 from .base import URL_IS_FALLBACK_KEY, BaseScraper, FetchResult
 from .feed_text import feed_field, feed_text
+from .pool import pooled, scheduled
 from .public_feed import public_feed_url, verify_public_request
 from .. import __version__
 from ..extractors import ExtractorRegistry
@@ -151,7 +153,7 @@ class RSSScraper(BaseScraper):
         """
         result = FetchResult()
         sources = [source for source in self.config["sources"] if source.enabled]
-        slots = asyncio.Semaphore(MAX_CONCURRENT_FEEDS)
+        slots = nullcontext() if pooled() else asyncio.Semaphore(MAX_CONCURRENT_FEEDS)
         host_locks = {source.url.host: asyncio.Lock() for source in sources}
 
         async def fetch_source(source: RSSSourceConfig) -> FetchResult:
@@ -202,7 +204,8 @@ class RSSScraper(BaseScraper):
                 async with httpx.AsyncClient(
                     event_hooks={"request": [verify_public_request]}, timeout=30.0, max_redirects=5,
                 ) as client:
-                    response = await client.get(feed_url, follow_redirects=True, headers={"User-Agent": RSS_USER_AGENT})
+                    response = await scheduled(client.get, feed_url, follow_redirects=True,
+                                               headers={"User-Agent": RSS_USER_AGENT})
             else:
                 response = await self.client.get(
                     feed_url, follow_redirects=True, headers={"User-Agent": RSS_USER_AGENT},

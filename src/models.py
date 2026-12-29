@@ -717,6 +717,8 @@ class CollectionConfig(BaseModel):
     # Positivity is collection_hours(), applied once before a run. This field
     # stores the configured number and does not check it again.
     time_window_hours: int = 24
+    concurrency: int = Field(default=4, strict=True, ge=1, le=32)
+    start_interval_ms: int = Field(default=500, strict=True, ge=0, le=3_600_000)
 
     @field_validator("time_window_hours", mode="before")
     @classmethod

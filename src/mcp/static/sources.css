@@ -80,8 +80,9 @@ input:user-invalid { border-color: var(--danger); }
 .intro { justify-content: space-between; padding: 33px 0 24px; gap: 18px; }
 h1 { font-size: 29px; line-height: 1.36; font-weight: 650; letter-spacing: -.5px; }
 .intro p { color: var(--muted); margin-top: 7px; }
-.vault { height: 38px; font-size: 13px; background: #fff; gap: 8px; padding: 0 12px; }
-.vault .icon { color: var(--brand); width: 18px; height: 18px; }
+.source-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.utility { height: 38px; font-size: 13px; background: #fff; gap: 8px; padding: 0 12px; }
+.utility .icon { color: var(--brand); width: 18px; height: 18px; }
 .vault .chevron { color: var(--quiet); width: 14px; }
 .vault.warn .icon:first-child { color: #ae6014; }
 .panel { background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 4px 12px #26334204, 0 1px 2px #162f371f; margin-bottom: 40px; }
@@ -125,7 +126,7 @@ tbody td { color: #465a62; font-size: 13px; }
 .mark.telegram { --mark: #197db6; --tile: #e3f3ff; }
 .mark.google_news { --mark: #356bc3; --tile: #eaf1fe; }
 .mark.gdelt { --mark: #7653ab; --tile: #f1ecfe; }
-.mark.openbb { --mark: #057b76; --tile: #dff5f0; }
+.mark.collection, .mark.openbb { --mark: #057b76; --tile: #dff5f0; }
 .targets { font-size: 14px; color: #34444c; }
 .ellipsis { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta { color: var(--muted); font-size: 12px; margin-top: 1px; }

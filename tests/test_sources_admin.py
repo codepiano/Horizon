@@ -26,6 +26,7 @@ TEMPLATE = Path(__file__).resolve().parents[1] / "tooling/service-config.example
 @pytest.fixture
 def data():
     value = json.loads(TEMPLATE.read_text())
+    value["collection"]["start_interval_ms"] = 0
     value["ai"]["chatgpt_account"] = "private-account"
     value["sources"]["rss"][0]["category"] = "archive"
     return value
@@ -259,7 +260,7 @@ def test_many_searches_round_trip_without_losing_accounts_or_late_matches(client
     assert report["items"][0]["label"].endswith(keywords[-1])
 
 
-def test_preview_timeout_preserves_accounts_and_completed_searches(client, file, monkeypatch):
+def test_preview_uses_no_overall_deadline_and_continues_after_a_search_timeout(client, file, monkeypatch):
     keywords = [f"topic {i}" for i in range(9)]
     edit = form(client, "twitter")
     user = edit["settings"]["entries"][0]["user"]
@@ -277,18 +278,81 @@ def test_preview_timeout_preserves_accounts_and_completed_searches(client, file,
         if query == keywords[1]:
             raise TimeoutError("private message")
         if query == keywords[6]:
-            await asyncio.Event().wait()
+            await asyncio.sleep(0.02)
         return [{"id": "123456789012346", "author": "example", "text": "search", "publishedAt": stamp}]
 
     monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
-    monkeypatch.setattr("src.mcp.sources_admin.PREVIEW_SECONDS", 0.5)
     report = client.post("/api/preview", headers=HEADERS, json={
         "kind": "twitter", "version": form(client, "twitter")["version"], "hours": 24,
     }).json()
     assert report["status"] == "partial_failure" and report["count"] == 2
-    assert calls == keywords[:7] and report["accounts"][user] == 1
-    assert report["failed"] == 1 and report["unfinished"] == 3
+    assert calls == keywords and report["accounts"][user] == 1
+    assert report["failed"] == 1 and "unfinished" not in report
     assert report["keywords"][1]["timedOut"] and report["keywords"][5]["count"] == 1
-    assert all(k["unfinished"] and not k["failed"] and k["count"] is None for k in report["keywords"][6:])
+    assert all(not k["failed"] and k["count"] == 1 for k in report["keywords"][6:])
     assert "private message" not in str(report)
     assert file.read_bytes() == saved
+
+
+def test_pool_settings_round_trip_only_changes_collection(client, file, tmp_path):
+    before = file.read_bytes()
+    view = snapshot(client)
+    assert view["pool"]["kind"] == "collection"
+    body = {"kind": "collection", "settings": {"concurrency": 2, "start_interval_ms": 750},
+            "version": view["version"]}
+    reply = client.post("/api/sources", headers=HEADERS, json=body)
+    assert reply.status_code == 200 and snapshot(client)["pool"]["settings"] == body["settings"]
+    expected = json.loads(before)
+    expected["collection"].update(body["settings"])
+    assert json.loads(file.read_text()) == expected
+    assert (tmp_path / ".runtime/sources-previous.json").read_bytes() == before
+    assert client.post("/api/sources", headers=HEADERS, json=body).status_code == 409
+    body["version"] = snapshot(client)["version"]
+    for bad in [{"concurrency": 0}, {"concurrency": 33}, {"concurrency": True}, {"start_interval_ms": -1},
+                {"start_interval_ms": 1.2}, {"time_window_hours": 10}, {"ai": "forbidden"}]:
+        req = {**body, "settings": {**body["settings"], **bad}}
+        assert client.post("/api/sources", headers=HEADERS, json=req).status_code == 422
+    assert json.loads(file.read_text()) == expected
+
+
+def test_stoppable_multi_preview_retains_completed_sources_and_releases_lock(client, file, tmp_path, monkeypatch):
+    from src.scrapers.base import FetchResult
+    from src.scrapers.pool import scheduled
+
+    async def ready(self, since):
+        await scheduled(asyncio.sleep, 0)
+        return FetchResult(successful=1)
+
+    async def pending(self, since):
+        await scheduled(asyncio.Event().wait)
+
+    monkeypatch.setattr("src.scrapers.hackernews.HackerNewsScraper.fetch", ready)
+    monkeypatch.setattr("src.scrapers.rss.RSSScraper.fetch", pending)
+    before = file.read_bytes()
+    assert client.get("/api/preview").status_code == 403
+    assert client.get("/api/preview", headers=HEADERS).status_code == 404
+    body = {"version": snapshot(client)["version"], "hours": 72, "kinds": ["rss", "hackernews"]}
+    for bad in [[], ["rss", "rss"], ["unknown"], ["twitter"], ["collection"], [1], "rss"]:
+        assert client.post("/api/preview", headers=HEADERS, json={**body, "kinds": bad}).status_code == 422
+    result = client.post("/api/preview", headers=HEADERS, json=body)
+    assert result.status_code == 202
+    job_id = result.json()["id"]
+    assert snapshot(client)["previewId"] == job_id
+    assert client.get("/healthz").json()["busy"]
+    for _ in range(100):
+        job = client.get("/api/preview", headers=HEADERS).json()
+        if "hackernews" in job["results"]:
+            break
+    assert job["results"]["hackernews"]["status"] == "empty"
+    assert job["status"] == "running" and job["pool"]["sources_done"] == 1
+    assert client.post("/api/preview", headers=HEADERS, json=body).status_code == 409
+    stop = {"action": "stop", "id": job_id}
+    assert client.post("/api/preview", headers=HEADERS, json={**stop, "id": "old"}).status_code == 409
+    stopped = client.post("/api/preview", headers=HEADERS, json=stop).json()
+    assert stopped["status"] == "stopped" and set(stopped["results"]) == {"hackernews"}
+    assert not stopped["pool"]["active"] and not stopped["pool"]["waiting"]
+    assert not client.get("/healthz").json()["busy"]
+    assert file.read_bytes() == before and not (tmp_path / "data/mcp-runs").exists()
+    edit = form(client, "twitter")
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 200
+    assert client.get("/api/preview", headers=HEADERS).status_code == 404

@@ -33,6 +33,7 @@ from typing import Any, Iterable, List, Optional
 import httpx
 from pydantic import ValidationError
 
+from .pool import scheduled_thread
 from .base import BaseScraper, FetchResult
 from .google_news import GoogleNewsScraper
 from ..models import ContentItem, GoogleNewsConfig, OpenBBConfig, OpenBBWatchlist, SourceType
@@ -155,7 +156,7 @@ class OpenBBScraper(BaseScraper):
     ) -> List[ContentItem]:
         """Fetch news for one watchlist via ``obb.news.company()``."""
         symbols_param = ",".join(watchlist.symbols)
-        response = await asyncio.to_thread(
+        response = await scheduled_thread(
             self._obb.news.company,
             symbol=symbols_param,
             limit=watchlist.fetch_limit,
@@ -173,7 +174,7 @@ class OpenBBScraper(BaseScraper):
         self, watchlist: OpenBBWatchlist, symbol: str, since_utc: datetime
     ) -> List[ContentItem]:
         provider = self.openbb_config.filings_provider
-        response = await asyncio.to_thread(
+        response = await scheduled_thread(
             self._obb.equity.fundamental.filings,
             symbol=symbol,
             provider=provider,

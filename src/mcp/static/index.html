@@ -4,11 +4,17 @@
         <h1 id="heading">信息源管理</h1>
         <p id="counts">正在读取本机订阅…</p>
       </div>
-      <button class="button vault" type="button" id="vault" disabled>
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5Z"/><path d="m8.5 11.5 2.5 2.6 4.5-5"/></svg>
-        <span id="access">Cookie Vault</span>
-        <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
-      </button>
+      <div class="source-tools">
+        <button class="button utility" type="button" id="pool" disabled aria-label="配置采集调度">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h5m4 0h9M3 17h10m4 0h4"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+          <span id="pool-summary">采集调度</span>
+        </button>
+        <button class="button utility vault" type="button" id="vault" disabled>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5Z"/><path d="m8.5 11.5 2.5 2.6 4.5-5"/></svg>
+          <span id="access">Cookie Vault</span>
+          <svg class="icon chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
+      </div>
     </section>
     <div class="notice" id="message" role="status" hidden></div>
     <div id="load-error" class="notice error" role="alert" hidden>

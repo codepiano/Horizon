@@ -609,7 +609,7 @@ Telegram scraping uses the public web preview at `https://t.me/s/<channel>`, so 
 
 All three modes fetch user timelines. OctoScope and Apify also support keyword searches. Only Apify fetches reply text.
 
-- **OctoScope** (`"mode": "octoscope"`) reads up to 20 accounts through the local Cookie Vault reader and runs each keyword query through the loopback `twitter_search` MCP tool. Search uses the logged-in browser via OpenCLI and requests the latest results. The `fetch_limit` applies to each account and query separately (1–30). There is no fixed limit on the number of keyword subscriptions. The web preview keeps completed results when its time runs out. Regular collection continues with the next query after an individual search times out. See the [local service guide](../SERVICE.md#x-账号和关键词).
+- **OctoScope** (`"mode": "octoscope"`) reads up to 20 accounts through the local Cookie Vault reader and runs each keyword query through the loopback `twitter_search` MCP tool. Search uses the logged-in browser via OpenCLI and requests the latest results. The `fetch_limit` applies to each account and query separately (1–30). There is no fixed limit on the number of keyword subscriptions. Preview and regular collection continue with the next query after an individual search times out. Neither imposes a deadline on the whole batch. See the [local service guide](../SERVICE.md#x-账号和关键词).
 
 - **Apify** (default): requires an [Apify](https://apify.com) account. Set `APIFY_TOKEN` in your `.env` file. Usage counts against your Apify credits.
 - **Playwright** (`"mode": "playwright"`): requires a logged-in X account, but no Apify account or fees. See the [Twitter / X Cookie Guide](twitter-cookies.md). The defaults for `cookie_dir` and `cookie_file_pattern` are `data` and `x_cookies_*.json`, respectively.
@@ -707,18 +707,21 @@ configuration. Each profile can use a different `threshold`; set it to `null` or
 omit that profile's settings to disable score filtering. See [Processing
 Profiles](profiles.md#filtering) and [Scoring](scoring.md).
 
-The runtime `collection` section controls the fetch window and contains only
-`time_window_hours`:
+The `collection` section controls the content window and the shared request pool. Existing configurations inherit these defaults.
 
 ```json
 {
   "collection": {
-    "time_window_hours": 24
+    "time_window_hours": 24,
+    "concurrency": 4,
+    "start_interval_ms": 500
   }
 }
 ```
 
-- `time_window_hours`: Fetch content from last N hours
+- `time_window_hours` selects recent content by publication time. Collection itself has no overall deadline.
+- `concurrency` sets the maximum number of concurrent reads for the run (1–32). Sources take turns, and ready work can use any free slot.
+- `start_interval_ms` spaces successive starts across the pool (0–3,600,000 milliseconds). Set it to zero to disable spacing. Retries rejoin the queue. Individual network timeouts and platform restrictions still apply.
 
 The runtime `digest` section controls final section order and optional balanced
 digest limits:

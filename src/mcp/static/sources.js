@@ -13,6 +13,8 @@ function button(label, className, onClick) {
 }
 
 const catalog = {
+  collection: ["采集调度", "试采和正式采集都使用这组设置。各来源轮流启动请求，空闲名额可由其他来源使用。启动间隔决定相邻两次请求至少错开多久，填 0 可不等待。整轮采集没有时长限制。",
+    "M3 7h5m4 0h9M3 17h10m4 0h4M8 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0"],
   hackernews: ["Hacker News", "读取热门榜单中达到最低得分的文章。", "Y"],
   rss: ["RSS / Atom", "填写公开订阅地址。私有订阅链接和带有令牌的地址请保留在本机配置文件中。",
     "M4 5a15 15 0 0 1 15 15M4 11a9 9 0 0 1 9 9M5 17a1.5 1.5 0 1 1 0 3 1.5 1.5 0 1 1 0-3"],
@@ -43,7 +45,6 @@ const codes = {
   RATE_LIMITED: "来源暂时限流，请稍后再试。",
   READER_UNAVAILABLE: "未连接 OctoScope 的 X 采集器。",
   READER_TIMEOUT: "OctoScope 读取超时。",
-  TIMEOUT: "读取超时，请稍后再试。",
   INVALID_QUERY: "请检查账号格式和数量。",
   X_UNAVAILABLE: "X 暂时无法读取该账号，请检查账号名或稍后再试。",
 };
@@ -65,7 +66,7 @@ function mark(kind) {
   return tile;
 }
 
-const state = {groups: [], filter: "all", checks: new Map(), testing: "", more: false, stop: false, loaded: false};
+const state = {groups: [], filter: "all", checks: new Map(), testing: null, stop: false, loaded: false};
 const nameOf = (g) => catalog[g.kind][0];
 const canCheck = (g) => g.active > 0 && !g.locked;
 const account = (user) => "@" + user.replace(/^@/, "");
@@ -129,6 +130,9 @@ function setView(view) {
   $("access").textContent = "Cookie Vault · " + (view.access.authorized ? "X 账号已授权" : "X 账号待连接");
   $("vault").classList.toggle("warn", !view.access.authorized);
   $("vault").disabled = false;
+  const settings = view.pool.settings;
+  $("pool-summary").textContent = "采集调度 · " + settings.concurrency + " 并发 · " +
+    (settings.start_interval_ms ? "间隔 " + settings.start_interval_ms + " ms" : "无间隔");
   $("load-error").hidden = true;
   render();
 }
@@ -140,6 +144,7 @@ async function load() {
     const view = await request("/api/sources");
     if (state.version !== view.version) state.checks.clear();
     setView(view);
+    if (view.previewId) await followPreview(view.previewId);
   } catch (error) {
     state.loaded = false;
     $("service").textContent = "未连接";
@@ -149,7 +154,8 @@ async function load() {
     $("vault").disabled = true;
     render();
   } finally {
-    $("reload").disabled = $("retry").disabled = false;
+    $("reload").disabled = !!state.testing;
+    $("retry").disabled = false;
   }
 }
 
@@ -188,11 +194,6 @@ function vaultInfo() {
 }
 
 function resultText(result) {
-  if (result.unfinished) {
-    const failed = result.failed ? "另有 " + result.failed + " 项读取失败。" : "";
-    return "试采时间已到，已读取 " + result.count + " 条，" + result.unfinished + " 条搜索未完成。" +
-      failed + "正式采集会处理全部关键词。";
-  }
   if (result.status === "failure") return codes[result.code] || "读取失败，请检查订阅设置或稍后重试。";
   const prefix = "最近 " + result.hours + " 小时";
   if (result.status === "empty") return prefix + "没有符合条件的新内容。";
@@ -202,9 +203,9 @@ function resultText(result) {
 
 function checkResult(g) {
   const result = state.checks.get(g.kind);
-  if (state.testing === g.kind) return el("span", "good", "试采中…");
+  if (state.testing?.includes(g.kind) && !result) return el("span", "good", "试采中…");
   if (!result) return el("span", "quiet", g.active && !g.locked ? "尚未试采" : "—");
-  const [label, color] = result.unfinished ? [result.count + " 条 · 未完成", "warn"] : {
+  const [label, color] = {
     success: [result.count + " 条", "good"], empty: ["暂无更新", "quiet"],
     partial_failure: [result.count + " 条 · 部分失败", "warn"],
     failure: [result.code?.includes("RATE_LIMITED") ? "暂时限流" : "读取失败", "bad"],
@@ -214,7 +215,7 @@ function checkResult(g) {
     result.accounts && result.status !== "failure" && Object.entries(result.accounts)
       .map(([u, n]) => account(u) + " " + n + " 条").join("，"),
     ...(result.keywords || []).map(k => "搜索「" + k.query + "」 · " +
-      (k.unfinished ? "未完成" : k.timedOut ? "搜索超时" : k.failed ? "读取失败" : k.count + " 条")),
+      (k.timedOut ? "搜索超时" : k.failed ? "读取失败" : k.count + " 条")),
     result.truncated > 0 && result.truncated + " 条仅取得截短文本。",
     result.fallback && "本次包含 Google 新闻补查结果。",
     g.kind === "reddit" && "公开索引不包含投票和评论。",
@@ -269,52 +270,90 @@ function render() {
     row.append(heading, target, access, status, outcome, actions);
     $("rows").append(row);
   }
-  $("test-all").disabled = !state.loaded || !state.groups.some(canCheck) || (!!state.testing && !state.more) || state.stop;
+  $("pool").disabled = !state.loaded || !!state.testing;
+  $("test-all").disabled = !state.loaded || !state.groups.some(canCheck) || (!!state.testing && !state.previewId) || state.stop;
   $("test-all").querySelector("span").textContent = !state.testing ? "试采全部" :
-    state.stop ? "正在结束" : state.more ? "停止后续" : "试采中…";
+    state.stop ? "正在停止" : state.previewId ? "停止试采" : "正在启动";
+  $("test-all").querySelector("path").setAttribute("d", state.testing ? "M6 6h12v12H6Z" : "M7 4.5v15L20 12Z");
   $("hours").disabled = $("reload").disabled = !!state.testing;
 }
 
-async function run(groups) {
-  if (state.testing) return;
-  const hours = Number($("hours").value);
-  let done = 0, failed = 0, total = 0;
+let previewTimer, generation = 0;
+
+function previewError(error) {
+  state.testing = null;
   state.stop = false;
-  try {
-    for (const group of groups) {
-      if (state.stop) break;
-      state.testing = group.kind;
-      state.more = done + 1 < groups.length;
-      render();
-      notice("正在试采 " + nameOf(group) + "（" + (done + 1) + " / " + groups.length + "），仅检查已保存的订阅。");
-      const result = await request("/api/preview", {kind: group.kind, version: state.version, hours});
-      state.checks.set(group.kind, result);
-      done++;
-      total += result.count;
-      if (result.status.includes("failure")) failed++;
-    }
-    if (groups.length === 1) {
-      const g = groups[0];
-      notice(nameOf(g) + " · " + resultText(state.checks.get(g.kind)), !!failed);
-    } else {
-      notice("已试采 " + done + " 类来源，共读取 " + total + " 条。" +
-        (failed ? failed + " 类来源未完成或有失败项，点击试采结果查看详情。" : ""), !!failed);
-    }
-  } catch (error) {
-    notice(error.message, true);
-  } finally {
-    state.testing = "";
-    state.stop = false;
-    render();
+  render();
+  notice(error.message + " 可重新载入以查看当前任务。", true);
+}
+
+function showPreview(job) {
+  const refreshRows = !state.testing || state.previewId !== job.id || job.status !== "running" ||
+    Object.keys(job.results).some(kind => !state.checks.has(kind));
+  state.previewId = job.id;
+  state.stop = job.status === "stopping";
+  if ($("hours").value !== String(job.hours)) {
+    state.checks.clear();
+    $("hours").value = String(job.hours);
   }
+  for (const [kind, result] of Object.entries(job.results)) state.checks.set(kind, result);
+  const running = job.status === "running" || state.stop;
+  const results = Object.values(job.results);
+  const total = results.reduce((n, r) => n + r.count, 0);
+  state.testing = running ? job.kinds : null;
+  $("service").textContent = running ? "正在试采" : "服务在线";
+  if (refreshRows) render();
+  if (running) {
+    const pool = job.pool;
+    const counts = pool.concurrency ? " · " + pool.active + "/" + pool.concurrency + " 正在读取 · " +
+      pool.waiting + " 个请求排队 · 已处理 " + pool.completed + " 个请求" : "";
+    const target = job.kinds.length === 1 ? catalog[job.kinds[0]][0] : results.length + "/" + job.kinds.length + " 类来源完成";
+    notice(state.stop ? "正在停止试采，等待已发出的请求结束。" : "正在试采 · " + target + counts);
+    previewTimer = setTimeout(() => followPreview(job.id), 1200);
+  } else if (job.status === "failed") {
+    notice("试采中断，已完成的来源仍可查看。", true);
+  } else if (job.status === "stopped") {
+    notice("已停止试采。已完成 " + results.length + " 类来源，共读取 " + total + " 条。");
+  } else {
+    const failed = results.filter(result => result.status.includes("failure")).length;
+    const summary = job.kinds.length === 1 ? catalog[job.kinds[0]][0] + " · " + resultText(results[0]) :
+      "已试采 " + results.length + " 类来源，共读取 " + total + " 条。" +
+      (failed ? failed + " 类来源有失败项，点击试采结果查看详情。" : "");
+    notice(summary, !!failed);
+  }
+}
+
+async function followPreview(id, body) {
+  const current = ++generation;
+  clearTimeout(previewTimer);
+  try {
+    const job = await request("/api/preview", body);
+    if (current !== generation) return;
+    if ((id && job.id !== id) || state.version !== job.version) throw new Error("试采任务或配置已变更。");
+    showPreview(job);
+  } catch (error) {
+    if (current === generation) previewError(error);
+  }
+}
+
+function run(groups) {
+  if (state.testing) return;
+  const kinds = groups.map(group => group.kind);
+  for (const kind of kinds) state.checks.delete(kind);
+  state.testing = kinds;
+  state.previewId = null;
+  render();
+  notice("正在启动试采…");
+  return followPreview(null, {kinds, version: state.version, hours: Number($("hours").value)});
 }
 
 $("test-all").addEventListener("click", () => {
   if (!state.testing) return run(state.groups.filter(canCheck));
   state.stop = true;
   render();
-  notice("将在当前来源读取结束后停止。");
+  return followPreview(state.previewId, {action: "stop", id: state.previewId});
 });
+$("pool").addEventListener("click", () => openEditor(state.pool));
 $("vault").addEventListener("click", vaultInfo);
 $("hours").addEventListener("change", () => {
   state.checks.clear();
@@ -452,7 +491,7 @@ function renderEntries(focusIndex = -1) {
 function openEditor(group) {
   editing = group;
   draft = structuredClone(group.settings);
-  $("edit-title").textContent = "配置 " + nameOf(group);
+  $("edit-title").textContent = group.kind === "collection" ? "采集调度" : "配置 " + nameOf(group);
   $("edit-icon").replaceChildren(mark(group.kind));
   $("edit-help").textContent = catalog[group.kind][1];
   if (group.kind === "twitter" && draft.entries.length && !state.access.authorized) {
@@ -504,7 +543,7 @@ $("source-form").addEventListener("submit", async (event) => {
     setView(view);
     notice(nameOf(editing) + " 已保存，下次采集生效。");
     const opener = [...document.querySelectorAll("[data-kind]")].find(node => node.dataset.kind === editing.kind);
-    (opener || $("search")).focus({preventScroll: true});
+    (editing.kind === "collection" ? $("pool") : opener || $("search")).focus({preventScroll: true});
   } catch (error) {
     pending = false;
     editState();

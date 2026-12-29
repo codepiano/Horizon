@@ -22,7 +22,9 @@ import uvicorn
 
 from .. import __version__
 from ..ai.errors import AIProviderUnavailableError
+from .collection_jobs import CollectionCalls
 from .errors import HorizonMcpError
+from .run_store import RunStore
 from . import server
 from .horizon_adapter import VALID_SOURCES
 from .service import HorizonPipelineService
@@ -110,7 +112,8 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
     writing = asyncio.Lock()
     started = time.monotonic()
     register_admin(mcp, root, writing)
-    register_reader(mcp, root, writing, pipeline)
+    collections = CollectionCalls(writing, pipeline)
+    register_reader(mcp, root, writing, pipeline, collections)
 
     # Use the same pipeline and response envelopes as stdio. Bind both paths even
     # for existing stages: metadata can refer to an older immutable release.
@@ -127,7 +130,10 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
             except AIProviderUnavailableError as error:
                 raise HorizonMcpError("HZ_AI_UNAVAILABLE", "Check model access.") from error
 
-        if write:
+        if method in (pipeline.fetch_items, pipeline.run_pipeline):
+            kwargs["run_id"] = kwargs.get("run_id") or RunStore._make_run_id()
+            reply = await collections.submit(name, kwargs["run_id"], run_stage)
+        elif write:
             async with writing:
                 reply = await server._run_tool(name, run_stage)
         elif method == pipeline.validate_config:
@@ -149,6 +155,16 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
                     warning for warning in data["warnings"]
                     if warning.startswith(("ChatGPT plan usage is not connected", "GITHUB_TOKEN is not set", "OctoScope: "))
                 ]
+        if method == pipeline.get_run_meta:
+            active = collections.active
+            if active and active["run_id"] == kwargs["run_id"]:
+                reply["data"].update(active)
+            else:
+                job = reply["data"]["meta"].get("mcp_job")
+                if isinstance(job, dict):
+                    reply["data"].update({k: job[k] for k in ("tool", "status", "code") if k in job})
+        elif method == pipeline.list_runs and collections.active:
+            reply["data"]["active"] = collections.active
         reply["data"] = public_result(reply["data"])
         return reply
 
@@ -160,7 +176,7 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
     @mcp.tool()
     async def hz_fetch_items(hours: Hours | None = None, sources: Sources | None = None,
                              run_id: RunId | None = None) -> dict[str, Any]:
-        """Fetch configured sources and save a deduplicated raw run. Does not call the AI."""
+        """Fetch sources and save a deduplicated run without AI. If status is running, poll hz_get_run_meta with run_id. Do not resubmit."""
         return await call(pipeline.fetch_items, write=True, hours=hours, sources=sources, run_id=run_id)
 
     @mcp.tool()
@@ -191,7 +207,7 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
                               languages: Annotated[list[Language], Field(min_length=1, max_length=8)] | None = None,
                               threshold: Score | None = None, enrich: bool = True, topic_dedup: bool = True,
                               save_to_horizon_data: bool = False) -> dict[str, Any]:
-        """Collect, score, select, enrich and save a local digest. Uses AI. No message delivery."""
+        """Collect and generate a local digest with AI. No message delivery. If status is running, poll hz_get_run_meta with run_id. Do not resubmit."""
         return await call(pipeline.run_pipeline, write=True, hours=hours, sources=sources,
                           languages=languages, threshold=threshold, enrich=enrich, topic_dedup=topic_dedup,
                           save_to_horizon_data=save_to_horizon_data)
@@ -203,7 +219,7 @@ def create_app(root: Path, port: int, token: str) -> ASGIApp:
 
     @mcp.tool(annotations=READ)
     async def hz_get_run_meta(run_id: RunId) -> dict[str, Any]:
-        """Read counts, fetch status and stage metadata for a run."""
+        """Read run counts, stages and collection status (running, complete or failed). Check fetch_status in meta for source failures."""
         return await call(pipeline.get_run_meta, run_id=run_id)
 
     @mcp.tool(annotations=READ)

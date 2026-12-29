@@ -345,7 +345,12 @@ function track(state) {
   $("task").classList.toggle("error", !!done && job.status === "failed");
   $("progress").hidden = !busy;
   $("task-link").hidden = true;
-  if (running) {
+  const pool = job?.pool || state.pool;
+  if (busy && pool?.concurrency && pool.sources_done < pool.sources_total) {
+    $("status").textContent = "正在采集 · 已完成 " + pool.sources_done + "/" + pool.sources_total +
+      " 类来源 · " + pool.active + "/" + pool.concurrency + " 正在读取 · " + pool.waiting +
+      " 个请求排队 · 已处理 " + pool.completed + " 个请求。关闭页面后任务仍会继续。";
+  } else if (running) {
     $("status").textContent = "正在" + steps[job.step] + "，关闭页面后任务仍会继续。";
   } else if (busy) {
     $("status").textContent = "Horizon 正在处理其他任务，已有记录可正常阅读。";

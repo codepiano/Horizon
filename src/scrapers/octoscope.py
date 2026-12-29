@@ -13,9 +13,10 @@ import signal
 from ..models import ContentItem, SourceType, TwitterConfig
 from .base import BaseScraper, FetchResult
 from .octoscope_search import fetch_searches
+from .pool import scheduled
 
 ERROR_CODES = frozenset({
-    "X_SEARCH_TIMEOUT", "X_PREVIEW_TIMEOUT",
+    "X_SEARCH_TIMEOUT",
     "INVALID_QUERY", "X_SEARCH_FAILED", "VAULT_GRANT_REQUIRED", "VAULT_SCOPE_CHANGED", "VAULT_UNAVAILABLE",
     "X_LOGIN_REQUIRED", "X_VERIFICATION_REQUIRED", "X_RATE_LIMITED", "X_PROFILE_UNAVAILABLE",
     "X_PARSE_FAILED", "X_UNAVAILABLE", "READER_UNAVAILABLE", "READER_TIMEOUT",
@@ -44,7 +45,7 @@ async def query_reader(payload: dict) -> dict:
     except OSError:
         raise RuntimeError("READER_UNAVAILABLE") from None
     try:
-        timeout = 10 if payload.get("action") == "status" else 155
+        timeout = 10 if payload.get("action") == "status" else None
         raw, _ = await asyncio.wait_for(proc.communicate(json.dumps(payload).encode()), timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
         if proc.returncode is None:
@@ -79,10 +80,9 @@ async def reader_status() -> dict:
 
 
 class OctoScopeScraper(BaseScraper):
-    def __init__(self, config: TwitterConfig, http_client, *, preview_deadline: float | None = None):
+    def __init__(self, config: TwitterConfig, http_client):
         super().__init__(config.model_dump(), http_client)
         self.settings = config
-        self.preview_deadline = preview_deadline
 
     async def fetch(self, since: datetime) -> FetchResult:
         if not self.settings.enabled:
@@ -91,7 +91,7 @@ class OctoScopeScraper(BaseScraper):
         limit = min(max(self.settings.fetch_limit, 1), 30)
         profiles, searches = await asyncio.gather(
             self._profiles(since, limit),
-            fetch_searches(self.settings, since, limit, preview_deadline=self.preview_deadline),
+            fetch_searches(self.settings, since, limit),
         )
         # Prefer the account reader's full text and verified repost attribution.
         by_id = {item.id: item for item in profiles.items}
@@ -117,34 +117,36 @@ class OctoScopeScraper(BaseScraper):
         if len(users) > 20 or any(not re.fullmatch(r"[a-z0-9_]{1,15}", name) for name in users):
             result.fail("profiles", ValueError("INVALID_QUERY"))
             return result
-        try:
-            async with asyncio.timeout_at(self.preview_deadline):
-                reply = await query_reader({"action": "posts", "users": users, "limit": limit,
-                                            "since": int(since.timestamp() * 1000)})
-        except TimeoutError:
-            result.fail("octoscope", TimeoutError("READER_TIMEOUT"))
-            return result
-        except (RuntimeError, OSError) as exc:
-            result.fail("octoscope", RuntimeError(safe_code(str(exc))))
-            return result
-
-        failed = set()
-        for failure in reply.get("failures", []):
-            if isinstance(failure, dict) and failure.get("user") in users:
-                name = failure["user"]
-                result.fail(name, RuntimeError(safe_code(failure.get("code"))))
-                failed.add(name)
-        if any(code in error for error in result.failures.values()
-               for code in ("X_LOGIN_REQUIRED", "X_VERIFICATION_REQUIRED", "X_RATE_LIMITED", "VAULT_SCOPE_CHANGED")):
-            # The reader stopped at this point, so don't count unvisited profiles as successes.
-            users = users[:max(users.index(name) for name in failed) + 1]
-        result.successful = len(users) - len(failed)
+        # Return capacity between accounts. Never continue after an access
+        # challenge or a change to the user's authorization.
+        posts = []
+        for name in users:
+            try:
+                reply = await scheduled(query_reader, {
+                    "action": "posts", "users": [name], "limit": limit, "since": int(since.timestamp() * 1000),
+                })
+            except (RuntimeError, OSError) as exc:
+                code = "READER_TIMEOUT" if isinstance(exc, TimeoutError) else safe_code(str(exc))
+                result.fail(name, RuntimeError(code))
+                if code != "READER_TIMEOUT":
+                    break
+                continue
+            failure = next((f for f in reply.get("failures", [])
+                            if isinstance(f, dict) and f.get("user") == name), None)
+            if failure is not None:
+                code = safe_code(failure.get("code"))
+                result.fail(name, RuntimeError(code))
+                if code in {"X_LOGIN_REQUIRED", "X_VERIFICATION_REQUIRED", "X_RATE_LIMITED",
+                            "VAULT_SCOPE_CHANGED", "VAULT_GRANT_REQUIRED", "VAULT_UNAVAILABLE"}:
+                    break
+                continue
+            result.successful += 1
+            posts.extend(post for post in reply.get("posts", [])
+                         if isinstance(post, dict) and post.get("user") == name)
 
         seen: set[str] = set()
         remaining = dict.fromkeys(users, limit)
-        for post in reply.get("posts", []):
-            if not isinstance(post, dict) or post.get("user") not in users:
-                continue
+        for post in posts:
             user, post_id, text = post["user"], post.get("id"), post.get("text")
             if not isinstance(post_id, str) or not re.fullmatch(r"[0-9]{1,24}", post_id):
                 continue

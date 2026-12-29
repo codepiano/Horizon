@@ -20,8 +20,11 @@ def fetch(users, **kwargs):
 
 
 def test_reader_rechecks_author_date_limit_and_post_identity(monkeypatch):
+    calls = []
+
     async def query(payload):
-        assert payload == {"action": "posts", "users": ["example", "other"],
+        calls.append(payload["users"])
+        assert payload == {"action": "posts", "users": [("example", "other")[len(calls)-1]],
                            "since": int(SINCE.timestamp() * 1000), "limit": 1}
         row = {"user": "example", "id": "1", "text": "body", "truncated": True,
                "publishedAt": "2026-12-21T12:00:00+00:00"}
@@ -33,6 +36,7 @@ def test_reader_rechecks_author_date_limit_and_post_identity(monkeypatch):
 
     monkeypatch.setattr(octoscope, "query_reader", query)
     result = fetch(["@Example", "example", "Other"], fetch_limit=1)
+    assert calls == [["example"], ["other"]]
     assert result.status == "success"
     assert result.successful == 2
     assert [item.id for item in result.items] == ["twitter:tweet:1", "twitter:tweet:3"]
@@ -56,6 +60,7 @@ def test_reader_never_includes_private_exceptions(monkeypatch):
                                   "VAULT_SCOPE_CHANGED"])
 def test_reader_stops_without_marking_remaining_profiles_successful(monkeypatch, code):
     async def rejected(payload):
+        assert payload["users"] == ["one"]
         return {"failures": [{"user": "one", "code": code}], "posts": []}
 
     monkeypatch.setattr(octoscope, "query_reader", rejected)
@@ -181,7 +186,7 @@ def test_many_keywords_continue_past_single_request_timeout(monkeypatch):
     assert result.items[0].metadata["search_queries"] == keywords[:5] + keywords[6:]
 
 
-def test_preview_deadline_never_starts_another_query_and_external_cancel_propagates(monkeypatch):
+def test_cancelling_stops_the_current_search_without_starting_another_query(monkeypatch):
     async def run():
         calls = []
         entered = asyncio.Event()
@@ -193,10 +198,6 @@ def test_preview_deadline_never_starts_another_query_and_external_cancel_propaga
 
         monkeypatch.setattr("src.scrapers.octoscope_search.search", search)
         source = TwitterConfig(mode="octoscope", keywords=["first", "second"])
-        expired = octoscope.OctoScopeScraper(source, None, preview_deadline=asyncio.get_running_loop().time())
-        result = await expired.fetch(SINCE)
-        assert result.failures == {"search:0": "TimeoutError: X_PREVIEW_TIMEOUT"}
-        assert not calls
         task = asyncio.create_task(octoscope.OctoScopeScraper(source, None).fetch(SINCE))
         await asyncio.wait_for(entered.wait(), 1)
         task.cancel()
@@ -205,3 +206,20 @@ def test_preview_deadline_never_starts_another_query_and_external_cancel_propaga
         assert calls == ["first"]
 
     asyncio.run(run())
+
+def test_slow_profile_does_not_drop_completed_or_pending_accounts(monkeypatch):
+    calls = []
+
+    async def query(payload):
+        name, = payload["users"]
+        calls.append(name)
+        if name == "two":
+            raise TimeoutError("private")
+        return {"posts": [{"user": name, "id": str(len(calls)), "text": "post",
+                           "publishedAt": "2026-12-21T12:00:00Z"}]}
+
+    monkeypatch.setattr(octoscope, "query_reader", query)
+    result = fetch(["one", "two", "three"])
+    assert calls == ["one", "two", "three"]
+    assert result.failures == {"two": "RuntimeError: READER_TIMEOUT"}
+    assert [item.author for item in result.items] == ["one", "three"]

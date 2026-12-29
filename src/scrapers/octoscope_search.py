@@ -11,6 +11,7 @@ from mcp.client.streamable_http import streamable_http_client
 
 from ..models import ContentItem, SourceType, TwitterConfig
 from .base import FetchResult
+from .pool import scheduled
 
 ENDPOINT = "http://127.0.0.1:3147/mcp"
 
@@ -77,37 +78,29 @@ def search_item(row: dict, since: datetime, settings: TwitterConfig) -> ContentI
     )
 
 
-async def fetch_searches(
-    settings: TwitterConfig, since: datetime, limit: int, *, preview_deadline: float | None = None,
-) -> FetchResult:
+async def fetch_searches(settings: TwitterConfig, since: datetime, limit: int) -> FetchResult:
     result = FetchResult()
     try:
         queries = validate_queries(settings.keywords)
     except ValueError:
         result.fail("keywords", ValueError("INVALID_QUERY"))
         return result
-    # The preview shares one clock across queries. A timeout on an individual
-    # request is recoverable, while expiration of the preview stops new calls.
-    try:
-        async with asyncio.timeout_at(preview_deadline):
-            for index, query in enumerate(queries):
-                if preview_deadline is not None and asyncio.get_running_loop().time() >= preview_deadline:
-                    raise TimeoutError
-                try:
-                    rows = await search(query, limit)
-                except (TimeoutError, httpx.TimeoutException):
-                    result.fail(f"search:{index}", TimeoutError("X_SEARCH_TIMEOUT"))
-                    continue
-                except Exception:
-                    # Do not log queries, HTTP details or credentials.
-                    result.fail(f"search:{index}", RuntimeError("X_SEARCH_FAILED"))
-                    continue
-                result.successful += 1
-                for row in rows:
-                    item = search_item(row, since, settings)
-                    if item:
-                        item.metadata["search_queries"] = [query]
-                        result.items.append(item)
-    except TimeoutError:
-        result.fail(f"search:{index}", TimeoutError("X_PREVIEW_TIMEOUT"))
+    # Submit one browser request at a time. Other sources can use the pool
+    # while OpenCLI is busy, without opening parallel tabs for this account.
+    for index, query in enumerate(queries):
+        try:
+            rows = await scheduled(search, query, limit)
+        except (TimeoutError, httpx.TimeoutException):
+            result.fail(f"search:{index}", TimeoutError("X_SEARCH_TIMEOUT"))
+            continue
+        except Exception:
+            # Do not log queries, HTTP details or credentials.
+            result.fail(f"search:{index}", RuntimeError("X_SEARCH_FAILED"))
+            continue
+        result.successful += 1
+        for row in rows:
+            item = search_item(row, since, settings)
+            if item:
+                item.metadata["search_queries"] = [query]
+                result.items.append(item)
     return result

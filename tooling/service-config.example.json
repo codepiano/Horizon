@@ -9,7 +9,9 @@
     "enrichment_concurrency": 1
   },
   "collection": {
-    "time_window_hours": 24
+    "time_window_hours": 24,
+    "concurrency": 4,
+    "start_interval_ms": 500
   },
   "sources": {
     "hackernews": {

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from ..models import ContentItem, SourceType, TwitterConfig
+from .pool import scheduled
 from .base import BaseScraper, FetchResult
 
 logger = logging.getLogger(__name__)
@@ -170,7 +171,7 @@ class TwitterPlaywrightScraper(BaseScraper):
             for i, ctx in enumerate(contexts):
                 page = await ctx.new_page()
                 try:
-                    await page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=15000)
+                    await scheduled(page.goto, "https://x.com/home", wait_until="domcontentloaded", timeout=15000)
                     await asyncio.sleep(2)
                     logger.info("Cookie #%d warm-up done", context_cookie_numbers[i])
                 except Exception as exc:
@@ -204,7 +205,7 @@ class TwitterPlaywrightScraper(BaseScraper):
                         username,
                         context_cookie_numbers[context_idx],
                     )
-                    tweets = await self._scrape_user(ctx, username, since)
+                    tweets = await scheduled(self._scrape_user, ctx, username, since)
 
                     if tweets is not None:
                         logger.info("  -> @%s: %d tweets found", username, len(tweets))

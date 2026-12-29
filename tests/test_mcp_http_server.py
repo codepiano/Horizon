@@ -149,3 +149,86 @@ def test_stages_persist_and_failures_do_not_leak(client, tmp_path, monkeypatch):
     error = rpc(client, "tools/call", name="hz_validate_config", arguments={})
     assert error["isError"] and "HZ_CONFIG_INVALID" in str(error)
     assert "should-not-leak" not in str(error)
+
+
+@pytest.mark.parametrize("tool", ["hz_fetch_items", "hz_run_pipeline"])
+def test_collection_outlives_reply_and_keeps_single_writer(client, monkeypatch, tmp_path, tool):
+    import asyncio
+    from threading import Event
+
+    end = Event()
+    calls = []
+
+    async def fetch(self, since):
+        calls.append(since)
+        await asyncio.to_thread(end.wait, 4)
+        return FetchReport([SourceFetchOutcome("rss", "empty")]), []
+
+    monkeypatch.setattr("src.mcp.collection_jobs.REPLY_SECONDS", .02)
+    monkeypatch.setattr(HorizonOrchestrator, "collect_for_digest", fetch)
+    accepted = call(client, tool, sources=["rss"])
+    try:
+        assert accepted["status"] == "running" and accepted["next"] == "hz_get_run_meta"
+        run_id = accepted["run_id"]
+        assert call(client, "hz_get_run_meta", run_id=run_id)["status"] == "running"
+        assert call(client, "hz_list_runs")["active"]["run_id"] == run_id
+        blocked = rpc(client, "tools/call", name=tool, arguments={"sources": ["rss"]})
+        assert blocked["isError"] and "HZ_BUSY" in str(blocked)
+        assert client.get("/healthz").json()["busy"]
+    finally:
+        end.set()
+    for _ in range(100):
+        if not client.get("/healthz").json()["busy"]:
+            break
+    meta = call(client, "hz_get_run_meta", run_id=run_id)
+    assert meta["status"] == "complete" and meta["meta"]["fetch_status"] == "success"
+    assert len(calls) == 1 and "active" not in call(client, "hz_list_runs")
+    assert (tmp_path / "data/mcp-runs" / run_id / "raw_items.json").exists()
+
+
+def test_failed_collection_records_only_public_code_and_preserves_existing_run(client, tmp_path, monkeypatch):
+    async def fetch(self, since):
+        raise RuntimeError("private-raw-error")
+
+    monkeypatch.setattr(HorizonOrchestrator, "collect_for_digest", fetch)
+    error = rpc(client, "tools/call", name="hz_fetch_items", arguments={"run_id": "safe", "sources": ["rss"]})
+    assert error["isError"] and "private-raw-error" not in str(error)
+    meta = call(client, "hz_get_run_meta", run_id="safe")
+    assert meta["status"] == "failed" and meta["code"] == "HZ_INTERNAL_ERROR"
+    path = tmp_path / "data/mcp-runs/safe/meta.json"
+    before = path.read_bytes()
+    assert b"private-raw-error" not in before
+    assert rpc(client, "tools/call", name="hz_fetch_items", arguments={"run_id": "safe"})["isError"]
+    assert path.read_bytes() == before
+
+
+def test_disconnected_caller_does_not_cancel_an_admitted_run(tmp_path):
+    import asyncio
+    from src.mcp.collection_jobs import CollectionCalls
+    from src.mcp.service import HorizonPipelineService
+
+    async def scenario():
+        lock = asyncio.Lock()
+        pipeline = HorizonPipelineService(runs_root=tmp_path / "runs")
+        calls = CollectionCalls(lock, pipeline)
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def runner():
+            pipeline.run_store.create_run("independent")
+            started.set()
+            await release.wait()
+            return {"run_id": "independent"}
+
+        client = asyncio.create_task(calls.submit("hz_fetch_items", "independent", runner))
+        await started.wait()
+        client.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await client
+        assert lock.locked() and calls.active["status"] == "running"
+        release.set()
+        result = await calls.task
+        assert result["ok"] and not lock.locked() and calls.active is None
+        assert pipeline.get_run_meta("independent")["meta"]["mcp_job"]["status"] == "complete"
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=3))

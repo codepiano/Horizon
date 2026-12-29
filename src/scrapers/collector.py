@@ -2,7 +2,7 @@
 
 import asyncio
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -19,6 +19,7 @@ from .google_news import GoogleNewsScraper
 from .hackernews import HackerNewsScraper
 from .octoscope import OctoScopeScraper
 from .openbb import OpenBBScraper
+from .pool import CollectionClient, CollectionPool
 from .reddit import RedditScraper
 from .rss import RSSScraper
 from .telegram import TelegramScraper
@@ -54,6 +55,7 @@ class FetchReport:
     """Items and diagnostics for one collection, in source registry order."""
 
     outcomes: list[SourceFetchOutcome] = field(default_factory=list)
+    pool: dict | None = None
 
     @property
     def items(self) -> list[ContentItem]:
@@ -105,6 +107,7 @@ class FetchReport:
             "partial_failure": sum(outcome.status == "partial_failure" for outcome in self.outcomes),
             "item_count": self.total_fetched,
             "sources": [outcome.to_dict() for outcome in self.outcomes],
+            **({"pool": self.pool} if self.pool is not None else {}),
         }
 
 
@@ -129,11 +132,11 @@ def sub_source_label(item: ContentItem) -> str:
 
 class SourceCollector:
     def __init__(self, config: Config, console: Console, icons: dict[str, str], *,
-                 x_preview_deadline: float | None = None):
+                 on_outcome: Callable[[str, SourceFetchOutcome], None] | None = None):
         self.config = config
         self.console = console
         self.icons = icons
-        self.x_preview_deadline = x_preview_deadline
+        self.on_outcome = on_outcome
 
     def _scrapers(self, client: httpx.AsyncClient) -> Iterator[tuple[str, BaseScraper]]:
         for name in self.config.sources.enabled_target_counts():
@@ -151,7 +154,7 @@ class SourceCollector:
                     yield "Telegram", TelegramScraper(source, client)
                 case SourceType.TWITTER:
                     if source.mode == "octoscope":
-                        yield "Twitter", OctoScopeScraper(source, client, preview_deadline=self.x_preview_deadline)
+                        yield "Twitter", OctoScopeScraper(source, client)
                     elif source.mode == "playwright":
                         yield "Twitter", TwitterPlaywrightScraper(source)
                     else:
@@ -173,12 +176,23 @@ class SourceCollector:
                 "from your config to silence this warning.[/yellow]"
             )
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with CollectionClient(timeout=30.0) as client:
             scrapers = list(self._scrapers(client))
-            outcomes = await asyncio.gather(
-                *(self.fetch_source(name, scraper, since) for name, scraper in scrapers)
-            )
-        return FetchReport(outcomes)
+            settings = self.config.collection
+            pool = CollectionPool(settings.concurrency, settings.start_interval_ms, len(scrapers))
+
+            async def run(key, name, scraper):
+                with pool.source(name):
+                    result = await self.fetch_source(name, scraper, since)
+                if self.on_outcome:
+                    self.on_outcome(key, result)
+                return result
+
+            keys = self.config.sources.enabled_target_counts()
+            async with asyncio.TaskGroup() as group:
+                tasks = [group.create_task(run(key, *scraper))
+                         for key, scraper in zip(keys, scrapers, strict=True)]
+        return FetchReport([task.result() for task in tasks], dict(pool.stats))
 
     async def fetch_source(self, name: str, scraper: BaseScraper, since: datetime) -> SourceFetchOutcome:
         """Keep other sources running if this scraper fails."""

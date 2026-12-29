@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 import re
 
-from ..models import Config
+from ..models import CollectionConfig, Config
 from ..scrapers.octoscope_search import validate_queries
 from ..scrapers.public_feed import public_feed_url
 
@@ -55,6 +55,10 @@ def toggle(label, default=True):
     return dict(label=label, type="checkbox", default=default)
 
 
+POOL_FIELDS = {
+    "concurrency": number("共享并发数", CollectionConfig().concurrency, 1, 32),
+    "start_interval_ms": number("启动间隔（毫秒）", CollectionConfig().start_interval_ms, 0, 3_600_000),
+}
 PROFILE = select("处理方案", PROFILES)
 ON = toggle("启用此来源")
 ENTRY = {"profile": PROFILE, "enabled": toggle("启用此订阅")}
@@ -299,9 +303,14 @@ def merge_rows(kind, entries, existing):
 
 def update_source(payload: dict, kind: str, settings: dict) -> dict:
     """Build a complete candidate using only data from one validated source form."""
-    if kind not in FIELDS or not isinstance(settings, dict):
+    if (kind not in FIELDS and kind != "collection") or not isinstance(settings, dict):
         raise InvalidSettings("请选择有效的信息源。")
     current = Config.model_validate(payload)
+    if kind == "collection":
+        candidate = deepcopy(payload)
+        candidate.setdefault("collection", {}).update(checked(POOL_FIELDS, settings))
+        Config.model_validate(candidate)
+        return candidate
     if kind in payload.get("sources", {}):
         settings_view(kind, current, True)  # refuse mutation of protected groups
     candidate = deepcopy(payload)

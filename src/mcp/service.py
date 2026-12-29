@@ -293,9 +293,7 @@ class HorizonPipelineService:
                 "api_key_env": primary.api_key_env,
                 **({"auth": auth_status} if auth_status is not None else {}),
             },
-            "collection": {
-                "time_window_hours": ctx.config.collection.time_window_hours,
-            },
+            "collection": ctx.config.collection.model_dump(),
             "digest": {
                 "max_items": ctx.config.digest.max_items,
                 "profile_order": list(ctx.config.digest.profile_order),
@@ -674,9 +672,10 @@ class HorizonPipelineService:
         enrich: bool = True,
         topic_dedup: bool = True,
         save_to_horizon_data: bool = False,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
         """Use one orchestrator per call, saving checkpoints for later standalone stages."""
-        fetch_result, items, orchestrator = await self._fetch(hours, None, horizon_path, config_path, sources)
+        fetch_result, items, orchestrator = await self._fetch(hours, run_id, horizon_path, config_path, sources)
         run_id = fetch_result["run_id"]
         if fetch_result["fetch_status"] == "failure":
             raise HorizonMcpError(
