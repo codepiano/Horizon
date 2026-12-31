@@ -137,6 +137,7 @@ def preview_config(payload: dict, kinds: list, hours: int) -> Config:
         raise InvalidSettings("请先启用此来源并保存订阅。")
     for feed in config.sources.rss:
         feed.public_only = True
+    config.sources.mastodon.public_only = True
     return config
 
 

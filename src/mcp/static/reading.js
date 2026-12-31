@@ -1,7 +1,8 @@
 const $ = id => document.getElementById(id);
 const isDigest = location.pathname === "/digests";
 const names = {github: "GitHub", hackernews: "Hacker News", rss: "RSS", reddit: "Reddit",
-  telegram: "Telegram", twitter: "X", openbb: "OpenBB", gdelt: "GDELT", google_news: "Google 新闻", other: "其他"};
+  telegram: "Telegram", twitter: "X", bluesky: "Bluesky", mastodon: "Mastodon",
+  openbb: "OpenBB", gdelt: "GDELT", google_news: "Google 新闻", other: "其他"};
 const steps = {collect: "读取信息源", score: "逐条评分", filter: "筛选与主题去重", enrich: "补充背景与引用", render: "编排中文日报"};
 const labels = {raw: "原始采集", scored: "已评分", filtered: "已入选", enriched: "扩展阅读"};
 let library, run, edition, busy = false, submitting = false, pending, watched, timer;

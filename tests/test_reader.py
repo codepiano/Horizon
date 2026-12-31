@@ -118,6 +118,26 @@ def test_lookup_and_filters_keep_original_positions(client, store):
     assert story["blocks"][0]["body"] == "简述" and story["references"][0]["title"] == "文章"
 
 
+def test_public_social_feeds_are_named_and_filterable(client, store):
+    store.create_run("social")
+    store.save_items("social", "raw", [
+        {**STORY, "source_type": "bluesky", "metadata": {"query": "open source LLM", "handle": "bsky.app"}},
+        {**STORY, "source_type": "mastodon", "metadata": {"hashtag": "科学", "instance": "mastodon.social"}},
+    ])
+    names = ["Bluesky", "Mastodon"]
+    store.update_meta("social", {"raw_count": 2, "fetch_report": {"sources": [
+        {"source": name, "status": "success", "item_count": 1} for name in names
+    ]}})
+    outcomes = client.get("/api/library", headers=HEADERS).json()["runs"][0]["outcomes"]
+    assert [item["name"] for item in outcomes] == names
+    for kind, label in [("bluesky", "搜索 · open source LLM"), ("mastodon", "#科学 · mastodon.social")]:
+        result = client.get("/api/results", params={"run": "social", "source": kind}, headers=HEADERS).json()
+        assert result["total"] == 1 and result["items"][0]["label"] == label
+    assert item_view({"source_type": "bluesky", "metadata": {"handle": "bsky.app"}})["label"] == "@bsky.app"
+    assert item_view({"source_type": "mastodon", "metadata": {
+        "acct": "alice@other.org", "instance": "example.org"}})["label"] == "@alice@other.org"
+
+
 def test_provider_provenance_and_links():
     assert item_view({**STORY, "metadata": {"via": "google_news_index"}})["indexOnly"]
     fallback = item_view({**STORY, "source_type": "google_news",

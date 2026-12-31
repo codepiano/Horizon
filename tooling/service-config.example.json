@@ -104,6 +104,18 @@
       "filings_provider": "sec",
       "news_fallback": true
     },
+    "bluesky": {
+      "enabled": false,
+      "users": [],
+      "keywords": []
+    },
+    "mastodon": {
+      "enabled": false,
+      "default_instance": "mastodon.social",
+      "public_only": true,
+      "accounts": [],
+      "hashtags": []
+    },
     "twitter": {
       "enabled": false,
       "mode": "octoscope",

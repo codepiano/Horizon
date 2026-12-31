@@ -21,7 +21,8 @@ SUMMARY = re.compile(rf"summary-({LANG})\.md")
 ARCHIVE = re.compile(rf"horizon-(\d{{4}}-\d{{2}}-\d{{2}})-({LANG})\.md")
 COUNT_KEYS = {"raw": "raw_count", "scored": "scored_count", "filtered": "filtered_count", "enriched": "enriched_count"}
 OUTCOMES = {"success", "empty", "partial_failure", "failure"}
-NAMES = {"GitHub", "Hacker News", "RSS Feeds", "Reddit", "Telegram", "Twitter", "OpenBB", "GDELT", "Google News"}
+NAMES = {"GitHub", "Hacker News", "RSS Feeds", "Reddit", "Telegram", "Twitter", "Bluesky", "Mastodon",
+         "OpenBB", "GDELT", "Google News"}
 PRIVATE_KEYS = re.compile(r"(?:token|api[-_]?key|passw(?:or)?d|secret|auth|signature|credential|session)", re.I)
 ANCHOR = re.compile(r"item-[\w-]{1,128}")
 TAGS = frozenset("p br hr h1 h2 h3 h4 h5 h6 strong em b i del code pre a ul ol li blockquote details summary table thead tbody tr th td".split())
@@ -121,6 +122,17 @@ def item_view(row: dict, full=False) -> dict:
         label = "r/" + text(meta["subreddit"], 50)
     if text(meta.get("channel")):
         label = "@" + text(meta["channel"], 50).lstrip("@")
+    if source == "bluesky":
+        if query := text(meta.get("query")):
+            label = "搜索 · " + query
+        elif handle := text(meta.get("handle")):
+            label = "@" + handle.lstrip("@")
+    if source == "mastodon":
+        instance = text(meta.get("instance"))
+        if tag := text(meta.get("hashtag")):
+            label = "#" + tag.lstrip("#") + (" · " + instance if instance else "")
+        elif acct := text(meta.get("acct")).lstrip("@"):
+            label = "@" + acct + ("@" + instance if instance and "@" not in acct else "")
     author = text(row.get("author"), 120)
     if author and source == "twitter":
         author = "@" + author.lstrip("@")

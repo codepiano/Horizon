@@ -122,6 +122,8 @@ tbody td { color: #465a62; font-size: 13px; }
 .mark.rss { --mark: #c37a08; --tile: #fff4d9; }
 .mark.github { --mark: #27353c; --tile: #e9eef0; }
 .mark.twitter { --mark: #fff; --tile: #1c252c; }
+.mark.bluesky { --mark: #0866bf; --tile: #e2f3ff; }
+.mark.mastodon { --mark: #5542bd; --tile: #eeecff; }
 .mark.reddit { --mark: #d44b25; --tile: #ffebe5; }
 .mark.telegram { --mark: #197db6; --tile: #e3f3ff; }
 .mark.google_news { --mark: #356bc3; --tile: #eaf1fe; }

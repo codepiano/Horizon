@@ -10,7 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 import re
 
-from ..models import CollectionConfig, Config
+from ..models import BlueskyConfig, CollectionConfig, Config, normalize_mastodon_instance
 from ..scrapers.octoscope_search import validate_queries
 from ..scrapers.public_feed import public_feed_url
 
@@ -22,6 +22,7 @@ class InvalidSettings(ValueError):
 PROFILES = {
     "": "使用默认方案", "tech-news": "科技新闻", "tech-blog": "技术博客",
     "finance-news": "财经新闻", "ai-creator": "AI 创作者", "flightsim-news": "模拟飞行",
+    "science-news": "科学新闻",
 }
 EDITIONS = {
     "CN:zh-Hans": ("zh-CN", "中国大陆 · 简体中文"),
@@ -35,6 +36,8 @@ EDITIONS = {
 }
 LISTS = {"github", "rss"}
 NESTED = {"telegram": "channels", "openbb": "watchlists", "reddit": "subreddits", "twitter": "users"}
+SOCIAL = {"bluesky": {"users": "handle", "keywords": "query"},
+          "mastodon": {"accounts": "acct", "hashtags": "tag"}}
 RESERVED_X = {"compose", "explore", "home", "i", "jobs", "messages", "notifications", "search",
               "settings", "login", "logout", "account"}
 
@@ -71,6 +74,8 @@ FIELDS = {
     "github": {},
     "reddit": {"enabled": ON},
     "telegram": {"enabled": ON},
+    "bluesky": {"enabled": ON, "profile": PROFILE},
+    "mastodon": {"default_instance": text("默认实例域名", "mastodon.social", 253), "enabled": ON},
     "twitter": {"fetch_limit": number("每个账号或关键词最多读取", 5, 1, 30), "profile": PROFILE,
                 "keywords": dict(type="lines", label="关键词搜索（每行一条）",
                                  default=[], placeholder='人工智能 lang:zh\n"open source" from:OpenAI'),
@@ -99,6 +104,15 @@ ROWS = {
     "reddit": {"subreddit": text("社区", "LocalLLaMA", 24), "fetch_limit": number("最多读取", 5), **ENTRY},
     "telegram": {"channel": text("公开频道", "@channel", 33), "fetch_limit": number("最多读取", 6, 1, 20), **ENTRY},
     "twitter": {"user": text("X 账号", "@username", 16)},
+    "bluesky": {"type": select("订阅类型", {"users": "公开账号", "keywords": "关键词搜索"}, "users"),
+                "target": text("Bluesky 账号", "@bsky.app", 300),
+                "fetch_limit": number("最多读取", 30), "min_likes": number("最低点赞数", 0, 0, 1000000),
+                **ENTRY},
+    "mastodon": {"type": select("订阅类型", {"accounts": "公开账号", "hashtags": "话题标签"}, "accounts"),
+                 "target": text("Mastodon 账号", "@name@mastodon.social", 320),
+                 "instance": text("实例域名（可选）", "留空使用账号域名或默认实例", 253, optional=True),
+                 "fetch_limit": number("最多读取", 40, 1, 40),
+                 "min_favourites": number("最低收藏数", 0, 0, 1000000), **ENTRY},
     "openbb": {"name": text("观察列表名称", "科技公司"),
                "symbols": text("股票代码，用逗号分隔", "NVDA, MSFT", 160),
                "fetch_limit": number("最多读取", 4, 1, 30), **ENTRY},
@@ -153,11 +167,21 @@ def project(specs: dict, source: dict) -> dict:
 def originals(kind, raw):
     if kind in LISTS:
         return raw
+    if kind in SOCIAL:
+        return [(group, row) for group in SOCIAL[kind] for row in raw.get(group, [])]
     return raw.get(NESTED[kind], []) if kind in NESTED else []
 
 
 def row_view(kind: str, index: int, row) -> dict:
-    if kind == "twitter":
+    if kind in SOCIAL:
+        group, row = row
+        row = {**row, "type": group, "target": row[SOCIAL[kind][group]]}
+        if kind == "mastodon":
+            if row.get("instance"):
+                public_instance(row["instance"])
+            if group == "accounts" and "@" in row["acct"]:
+                public_instance(row["acct"].rsplit("@", 1)[1])
+    elif kind == "twitter":
         row = {"user": row}
     elif kind == "github":
         match row["type"]:
@@ -184,9 +208,12 @@ def settings_view(kind: str, config: Config, present: bool) -> dict:
                 **({"entries": []} if kind in ROWS else {}), "enabled": False}
     raw = [m.model_dump(mode="json") for m in model] if kind in LISTS else model.model_dump(mode="json")
     if ((kind == "twitter" and raw["mode"] != "octoscope")
+            or (kind == "bluesky" and raw["api_base"].rstrip("/") != BlueskyConfig().api_base)
             or (kind == "reddit" and (raw["users"] or (raw["subreddits"] and raw["mode"] != "public_index")))
             or (kind == "openbb" and raw["filings_provider"] != "sec")):
         raise InvalidSettings("此来源使用高级配置。")
+    if kind == "mastodon":
+        public_instance(raw["default_instance"])
     if kind == "google_news" and not raw["ceid"]:
         raw["ceid"] = f"{raw['country']}:{raw['language']}"
     values = project(FIELDS[kind], raw)
@@ -236,8 +263,58 @@ def apply_fields(raw: dict, fields: dict) -> dict:
     return new
 
 
-def merge_row(kind, raw, values):
+def public_instance(value: str) -> str:
+    try:
+        host = normalize_mastodon_instance(value).removesuffix(":443")
+        public_feed_url("https://" + host)
+        return host
+    except ValueError:
+        raise InvalidSettings("请填写公开的 Mastodon 实例域名，如 mastodon.social。") from None
+
+
+def social_row(kind, original, fields, default_instance):
+    """Keep per-target advanced filters only when the target type is unchanged."""
+    group, target = fields.pop("type"), fields.pop("target")
+    raw = original[1].copy() if original and original[0] == group else {}
+    instance = ""
+    if kind == "bluesky" and group == "users":
+        target = target.removeprefix("@").lower()
+        try:
+            if not re.fullmatch(r"[a-z0-9.-]+", target):
+                raise ValueError
+            public_feed_url("https://" + target)
+        except ValueError:
+            raise InvalidSettings("请填写 Bluesky 账号，如 @bsky.app。") from None
+    elif kind == "mastodon":
+        raw.pop("instance", None)
+        selected = fields.pop("instance")
+        instance = public_instance(selected) if selected else ""
+        if group == "accounts":
+            name, sep, host = target.removeprefix("@").partition("@")
+            if not re.fullmatch(r"[a-zA-Z0-9_]+", name):
+                raise InvalidSettings("请填写 Mastodon 账号，如 @name@mastodon.social。")
+            target = name
+            if sep:
+                host = public_instance(host)
+                instance = instance or host
+                if host != instance:
+                    target += "@" + host
+        else:
+            target = target.removeprefix("#")
+            if not re.fullmatch(r"\w+", target):
+                raise InvalidSettings("请填写单个话题标签，如 #opensource。")
+        if instance:
+            fields["instance"] = instance
+        else:
+            instance = default_instance
+    fields[SOCIAL[kind][group]] = target
+    return (group, apply_fields(raw, fields)), f"{group}/{instance}/{target}"
+
+
+def merge_row(kind, raw, values, default_instance):
     fields = checked(ROWS[kind], values)
+    if kind in SOCIAL:
+        return social_row(kind, raw, fields, default_instance)
     if kind == "twitter":
         name = username(fields["user"], r"[a-zA-Z0-9_]{1,15}", "X 账号")
         if name.lower() in RESERVED_X:
@@ -278,7 +355,7 @@ def merge_row(kind, raw, values):
     return apply_fields(raw, fields), unique
 
 
-def merge_rows(kind, entries, existing):
+def merge_rows(kind, entries, existing, default_instance):
     if not isinstance(entries, list) or len(entries) > limit_for(kind):
         raise InvalidSettings(f"最多可配置 {limit_for(kind)} 条订阅。")
     rows, ids, targets = [], set(), set()
@@ -292,7 +369,7 @@ def merge_rows(kind, entries, existing):
                 raise InvalidSettings("订阅标识无效。")
             ids.add(index)
             original = existing[index]
-        row, unique = merge_row(kind, original, {k: v for k, v in entry.items() if k != "id"})
+        row, unique = merge_row(kind, original, {k: v for k, v in entry.items() if k != "id"}, default_instance)
         identity = unique if kind == "rss" else unique.casefold()
         if identity in targets:
             raise InvalidSettings("存在重复订阅，请检查后再保存。")
@@ -317,13 +394,22 @@ def update_source(payload: dict, kind: str, settings: dict) -> dict:
     sources = candidate.setdefault("sources", {})
     old = sources.get(kind) or ([] if kind in LISTS else {})
     values = settings.copy()
-    if kind in ROWS:
-        rows = merge_rows(kind, values.pop("entries", None), originals(kind, old))
+    entries = values.pop("entries", None) if kind in ROWS else None
     fields = checked(FIELDS[kind], values)
+    if kind == "mastodon":
+        fields["default_instance"] = public_instance(fields["default_instance"])
+        fields["public_only"] = True
+    if kind in ROWS:
+        rows = merge_rows(kind, entries, originals(kind, old), fields.get("default_instance"))
     if kind in LISTS:
         sources[kind] = rows
     else:
-        if kind in NESTED:
+        if kind in SOCIAL:
+            if fields["enabled"] and not any(row["enabled"] for _, row in rows):
+                raise InvalidSettings("请至少启用一条订阅，或关闭此来源。")
+            for group in SOCIAL[kind]:
+                fields[group] = [row for name, row in rows if name == group]
+        elif kind in NESTED:
             has_targets = (rows or fields["keywords"]) if kind == "twitter" else any(row["enabled"] for row in rows)
             if fields["enabled"] and not has_targets:
                 raise InvalidSettings("请至少启用一条订阅，或关闭此来源。")

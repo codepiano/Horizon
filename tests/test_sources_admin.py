@@ -82,7 +82,7 @@ def test_static_and_api_guard_do_not_weaken_mcp(client):
 
 
 @pytest.mark.parametrize("kind", ["hackernews", "rss", "github", "telegram", "reddit",
-                                   "twitter", "google_news", "gdelt", "openbb"])
+                                   "twitter", "google_news", "gdelt", "openbb", "bluesky", "mastodon"])
 def test_every_source_round_trips_and_keeps_original_config(client, file, kind):
     before = json.loads(file.read_text())
     edit = form(client, kind)
@@ -94,6 +94,83 @@ def test_every_source_round_trips_and_keeps_original_config(client, file, kind):
     for other, value in before["sources"].items():
         if other != kind:
             assert after["sources"][other] == value
+
+
+@pytest.mark.parametrize("kind,targets,expected", [
+    ("bluesky", [("users", "@bsky.app"), ("keywords", "open source LLM")],
+     [("users", "handle", "bsky.app"), ("keywords", "query", "open source LLM")]),
+    ("mastodon", [("accounts", "@alice@fosstodon.org"), ("hashtags", "#科学")],
+     [("accounts", "acct", "alice"), ("hashtags", "tag", "科学")]),
+])
+def test_social_subscriptions_round_trip_and_filter(client, file, kind, targets, expected):
+    from src.mcp.sources_admin import preview_config
+
+    group = next(g for g in snapshot(client)["groups"] if g["kind"] == kind)
+    assert not group["active"] and not group["settings"]["enabled"] and not group["settings"]["entries"]
+    defaults = {name: spec["default"] for name, spec in group["rowFields"].items()}
+    assert "science-news" in group["rowFields"]["profile"]["options"]
+    body = form(client, kind)
+    body["settings"]["enabled"] = True
+    assert client.post("/api/sources", headers=HEADERS, json=body).status_code == 422
+    body["settings"]["entries"] = [
+        {**defaults, "id": None, "type": group, "target": target, "profile": "science-news", "fetch_limit": 7}
+        for group, target in targets
+    ]
+    assert client.post("/api/sources", headers=HEADERS, json=body).status_code == 200
+    saved = json.loads(file.read_text())
+    conf = saved["sources"][kind]
+    for group, key, value in expected:
+        assert len(conf[group]) == 1
+        entry = conf[group][0]
+        assert entry[key] == value and entry["profile"] == "science-news" and entry["fetch_limit"] == 7
+        assert not {"id", "type", "target"}.intersection(entry)
+    if kind == "mastodon":
+        assert conf["accounts"][0]["instance"] == "fosstodon.org"
+        assert "instance" not in conf["hashtags"][0] and conf["public_only"]
+    config = preview_config(saved, [kind], 24)
+    assert config.sources.enabled_target_counts() == {kind: 2}
+    # Moving from a keyword/tag to an account must not transfer unrelated filter options.
+    conf[targets[0][0]][0]["exclude_replies"] = False
+    conf[targets[1][0]][0]["sort" if kind == "bluesky" else "local"] = "top" if kind == "bluesky" else True
+    file.write_text(json.dumps(saved))
+    edit = form(client, kind)
+    edit["settings"]["entries"][1].update(type=targets[0][0], target="bob.test" if kind == "bluesky" else "bob")
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 200
+    modified = json.loads(file.read_text())["sources"][kind]
+    assert not modified[targets[1][0]]
+    first, second = modified[targets[0][0]]
+    assert first["exclude_replies"] is False and not {"local", "sort"}.intersection(second)
+
+
+@pytest.mark.parametrize("kind,group,target,domain", [
+    ("bluesky", "users", "not a handle", ""), ("bluesky", "keywords", "${SECRET}", ""),
+    ("mastodon", "accounts", "@alice@localhost", ""), ("mastodon", "accounts", "bob", "192.168.1.1"),
+    ("mastodon", "accounts", "bob", "example.org:1234"), ("mastodon", "hashtags", "#", ""),
+    ("mastodon", "hashtags", "#tag", "host.internal"), ("mastodon", "hashtags", "#two tags", ""),
+])
+def test_invalid_social_targets_not_persisted(client, file, kind, group, target, domain):
+    before = file.read_bytes()
+    fields = next(g for g in snapshot(client)["groups"] if g["kind"] == kind)["rowFields"]
+    entry = {name: spec["default"] for name, spec in fields.items()}
+    if kind == "mastodon":
+        entry["instance"] = domain
+    edit = form(client, kind)
+    edit["settings"]["entries"] = [{**entry, "type": group, "target": target, "id": None}]
+    assert client.post("/api/sources", headers=HEADERS, json=edit).status_code == 422
+    assert file.read_bytes() == before
+
+
+def test_social_advanced_hosts_are_not_exposed_and_duplicate_targets_rejected(data):
+    data["sources"]["bluesky"] = {"api_base": "https://secret.example.org/private"}
+    data["sources"]["mastodon"] = {"accounts": [{"acct": "user@private.local"}]}
+    groups = {g["kind"]: g for g in source_list(data)}
+    for name in ("bluesky", "mastodon"):
+        assert groups[name]["locked"] and "settings" not in groups[name]
+    data["sources"]["mastodon"] = {"accounts": [{"acct": "alice"}]}
+    settings = next(g for g in source_list(data) if g["kind"] == "mastodon")["settings"]
+    settings["entries"].append({**settings["entries"][0], "id": None, "target": "@Alice@mastodon.social"})
+    with pytest.raises(InvalidSettings, match="重复"):
+        update_source(data, "mastodon", settings)
 
 
 def test_save_atomic_backup_and_stale_draft_rejected(client, file, tmp_path):
@@ -191,6 +268,39 @@ def test_github_modes_and_environment_injection(data):
 def test_public_feed_url_rejects_credentials_and_non_public_addresses(url):
     with pytest.raises(ValueError):
         public_feed_url(url)
+
+
+@pytest.mark.parametrize("redirect", ["http://example.org", "https://127.0.0.1", "https://other.example.org"])
+def test_public_mastodon_checks_redirects_in_the_pool(monkeypatch, redirect):
+    from src.models import MastodonConfig
+    from src.scrapers.mastodon import MastodonScraper
+    from src.scrapers.pool import CollectionClient, CollectionPool
+
+    async def run():
+        pool = CollectionPool(1, 0)
+        sent = []
+
+        async def lookup(host, *args, **kwargs):
+            addresses = ["1.1.1.1"]
+            if host == "other.example.org":
+                addresses.append("192.168.1.1")
+            return [(socket.AF_INET, 1, 6, "", (ip, 443)) for ip in addresses]
+
+        async def mock_api(request):
+            assert pool.stats["active"] == 1
+            sent.append(request.url.host)
+            return httpx.Response(302, headers={"Location": redirect})
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
+        monkeypatch.setattr("src.scrapers.mastodon.CollectionClient",
+                            lambda **kw: CollectionClient(transport=httpx.MockTransport(mock_api), **kw))
+        config = MastodonConfig(enabled=True, public_only=True, hashtags=[{"tag": "science"}])
+        with pool.source("Mastodon"):
+            result = await MastodonScraper(config, None).fetch(datetime.now(timezone.utc))
+        assert result.status == "failure" and "ValueError" in next(iter(result.failures.values()))
+        assert sent == ["mastodon.social"] and pool.stats["active"] == 0 and pool.stats["completed"] == 1
+
+    asyncio.run(run())
 
 
 def test_public_feed_checks_mixed_dns_and_redirects(monkeypatch):

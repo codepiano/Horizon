@@ -26,6 +26,8 @@ const catalog = {
     "M2 11 22 3l-4 18-7-6-4 3 .3-5ZM7.3 13 17 7l-6 8"],
   twitter: ["X / Twitter", "账号与关键词可单独或同时订阅。账号通过 Cookie Vault 读取，最多 20 个。关键词通过 OctoScope 的 OpenCLI 使用浏览器登录态，按最新搜索，同一条推文只收录一次。",
     "M4 4h5l11 16h-5ZM4 20l6.5-7.1M13.5 11 20 4"],
+  bluesky: ["Bluesky", "订阅公开账号或搜索关键词，无需登录。账号请填写完整域名。关键词将提交到 Bluesky 的公开搜索接口。", "B"],
+  mastodon: ["Mastodon", "订阅公开账号或话题标签。账号可带域名，话题默认从指定实例读取。部分实例会限制匿名访问。", "M"],
   google_news: ["Google 新闻", "按关键词和新闻版本检索。可用 OR 连接同义词，例如「人工智能 OR 开源模型」。",
     "M5 4h15v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8h2zm0 0v14a2 2 0 0 1-2 2M9 8h7M9 12h7m-7 4h4"],
   gdelt: ["GDELT", "按关键词检索全球媒体报道。公开接口可能限流，遇到限流请稍后再试。",
@@ -85,6 +87,12 @@ function describe(g) {
       rows.length && rows.every(r => r.type === "repo_releases") ? "仓库发布" : count("项订阅")];
     case "reddit": return [list(r => "r/" + r.subreddit), "Google 新闻索引"];
     case "telegram": return [list(r => account(r.channel)), "公开频道"];
+    case "bluesky": return [list(r => r.type === "users" ? account(r.target) : "「" + r.target + "」"), "账号与关键词"];
+    case "mastodon": return [list(r => {
+      const host = r.instance || s.default_instance;
+      if (r.type === "hashtags") return "#" + r.target + " · " + host;
+      return account(r.target) + (r.target.includes("@") ? "" : "@" + host);
+    }), "默认实例 · " + s.default_instance];
     case "twitter": {
       const targets = [...rows.map(r => account(r.user)), ...s.keywords];
       return [targets.join("、") || "暂无订阅",
@@ -390,7 +398,7 @@ function fields(node, specs, values, prefix) {
   for (const [key, spec] of Object.entries(specs)) {
     const checkbox = spec.type === "checkbox";
     const label = el("label", checkbox ? "field check" : "field");
-    if (spec.type === "lines" || ["user", "url", "query", "news_fallback"].includes(key) || (editing.kind === "rss" && key === "name")) {
+    if (spec.type === "lines" || ["user", "url", "query", "news_fallback", "instance"].includes(key) || (editing.kind === "rss" && key === "name")) {
       label.classList.add("wide");
     }
     const caption = el("span", "", spec.label);
@@ -434,30 +442,37 @@ function fields(node, specs, values, prefix) {
     control.addEventListener(spec.type === "select" || checkbox ? "change" : "input", () => {
       values[key] = spec.type === "lines" ? control.value.split("\n").map(line => line.trim()).filter(Boolean)
         : checkbox ? control.checked : spec.type === "number" ? control.valueAsNumber : control.value;
-      if (key === "type") githubFields(true);
+      if (key === "type") targetFields(true);
       editState();
     });
     node.append(label);
   }
-  function githubFields(reset) {
+  function targetFields(reset) {
     const {control, caption} = form.get("target");
+    if (reset) values.target = control.value = "";
+    if (editing.kind !== "github") {
+      const alternate = {keywords: ["搜索关键词", "open source LLM"], hashtags: ["话题标签", "#opensource"]};
+      const [name, example] = alternate[values.type] || [specs.target.label, specs.target.placeholder];
+      caption.textContent = name;
+      control.placeholder = example;
+      return;
+    }
     const trending = values.type === "trending";
     const user = values.type === "user_events";
-    if (reset) values.target = control.value = "";
     caption.textContent = trending ? "编程语言（可选）" : user ? "GitHub 用户" : "仓库";
     control.placeholder = trending ? "留空表示全部语言" : user ? "@username" : "owner/repo";
     control.required = !trending;
     form.get("since").label.hidden = !trending;
     form.get("since").control.disabled = !trending;
   }
-  if (form.has("type")) githubFields(false);
+  if (form.has("type")) targetFields(false);
 }
 
 function renderEntries(focusIndex = -1) {
   const entries = $("entries");
   entries.replaceChildren();
-  const rowNames = {rss: "订阅", github: "订阅", openbb: "观察列表", telegram: "频道", reddit: "社区", twitter: "账号"};
-  const name = rowNames[editing.kind];
+  const rowNames = {openbb: "观察列表", telegram: "频道", reddit: "社区", twitter: "账号"};
+  const name = rowNames[editing.kind] || "订阅";
   $("add").hidden = !editing.rowFields;
   if (!editing.rowFields) return;
   $("add").textContent = "＋ 添加" + name;

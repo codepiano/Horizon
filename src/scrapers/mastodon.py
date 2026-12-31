@@ -21,6 +21,8 @@ from ..models import (
     SourceType,
 )
 from .base import BaseScraper, FetchResult
+from .pool import CollectionClient
+from .public_feed import verify_public_api_request
 from .social import (
     FeedRequest,
     add_media_description,
@@ -52,6 +54,15 @@ class MastodonScraper(BaseScraper):
         if not self.mastodon_config.enabled:
             return FetchResult()
 
+        if self.mastodon_config.public_only:
+            # Keep user-selected hosts and their redirects away from the shared cookie jar.
+            async with CollectionClient(
+                timeout=30.0, max_redirects=5, event_hooks={"request": [verify_public_api_request]},
+            ) as client:
+                return await MastodonScraper(self.mastodon_config, client)._fetch_targets(since)
+        return await self._fetch_targets(since)
+
+    async def _fetch_targets(self, since: datetime) -> FetchResult:
         since = ensure_utc(since)
         default = self.mastodon_config.default_instance
         targets: list[FeedRequest] = []

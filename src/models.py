@@ -619,6 +619,7 @@ class MastodonConfig(BaseModel):
 
     enabled: bool = False
     default_instance: str = "mastodon.social"
+    public_only: bool = False  # Local web subscriptions require public HTTPS destinations.
     accounts: List[MastodonAccountConfig] = Field(default_factory=list)
     hashtags: List[MastodonHashtagConfig] = Field(default_factory=list)
 
