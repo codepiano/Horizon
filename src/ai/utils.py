@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from typing import Optional
 
 
@@ -22,7 +23,13 @@ def parse_json_response(response: str) -> Optional[dict]:
 
     Returns the parsed dict, or None if all strategies fail.
     """
-    text = response.strip()
+    text = re.sub(r"\A.*^[ \t]*</think>", "", response, flags=re.DOTALL | re.MULTILINE)
+    text = text.strip()
+    while text.startswith("<think>"):
+        _, closing, text = text.partition("</think>")
+        if not closing:
+            return None
+        text = text.lstrip()
 
     def load_object(candidate: str) -> Optional[dict]:
         parsed = json.loads(candidate)
@@ -34,10 +41,15 @@ def parse_json_response(response: str) -> Optional[dict]:
         pass
 
     # Prefer fenced JSON over examples in the surrounding prose.
-    for fence in ("```json", "```"):
-        _, found, body = text.partition(fence)
-        if not found:
-            continue
+    json_fence = re.search(r"```[ \t]*json", text, flags=re.IGNORECASE)
+    if json_fence:
+        try:
+            return load_object(text[json_fence.end():].partition("```")[0].strip())
+        except ValueError:
+            pass
+
+    _, found, body = text.partition("```")
+    if found:
         try:
             return load_object(body.partition("```")[0].strip())
         except ValueError:
@@ -46,15 +58,28 @@ def parse_json_response(response: str) -> Optional[dict]:
     # raw_decode understands braces in strings and lets us skip non-JSON
     # brace groups in prose (e.g. "{0-10}").
     decoder = json.JSONDecoder()
-    start = text.find("{")
-    while start != -1:
+    opening = re.compile(r"[\[{]")
+    cursor = 0
+    while match := opening.search(text, cursor):
+        start = match.start()
         try:
-            obj, _ = decoder.raw_decode(text, start)
+            obj, cursor = decoder.raw_decode(text, start)
         except ValueError:
-            pass
-        else:
-            if isinstance(obj, dict):
-                return obj
-        start = text.find("{", start + 1)
+            # Only skip simple, closed prose placeholders like [0-10] or
+            # {title}. A quote or nested opener makes the boundary ambiguous.
+            closing = "]" if text[start] == "[" else "}"
+            cursor = start + 1
+            while cursor < len(text) and text[cursor] != closing:
+                if text[cursor] in '"[{':
+                    return None
+                cursor += 1
+            if cursor == len(text):
+                return None
+            cursor += 1
+            continue
+
+        if isinstance(obj, dict):
+            return obj
+        # raw_decode advanced past the entire array, including nested values.
 
     return None

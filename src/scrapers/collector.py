@@ -13,10 +13,12 @@ from rich.console import Console
 from ..extractors import ExtractorRegistry
 from ..models import SOURCE_REGISTRY, Config, ContentItem, SourceType
 from .base import BaseScraper
+from .bluesky import BlueskyScraper
 from .gdelt import GDELTScraper
 from .github import GitHubScraper
 from .google_news import GoogleNewsScraper
 from .hackernews import HackerNewsScraper
+from .mastodon import MastodonScraper
 from .octoscope import OctoScopeScraper
 from .openbb import OpenBBScraper
 from .pool import CollectionClient, CollectionPool
@@ -120,6 +122,17 @@ def sub_source_label(item: ContentItem) -> str:
         return meta["feed_name"]
     if meta.get("channel"):
         return f"@{meta['channel']}"
+    if item.source_type == SourceType.BLUESKY:
+        if meta.get("query"):
+            return f"search:{meta['query']}"
+        if meta.get("handle"):
+            return f"@{meta['handle']}"
+    if item.source_type == SourceType.MASTODON:
+        instance = meta.get("instance") or ""
+        if meta.get("hashtag"):
+            return f"#{meta['hashtag']}@{instance}"
+        if acct := meta.get("acct"):
+            return f"@{acct}" if "@" in acct else f"@{acct}@{instance}"
     if meta.get("period") and meta.get("repo"):
         return f"ossinsight:{meta.get('primary_language', 'all')}"
     for key in ("repo", "watchlist", "source_name"):
@@ -159,6 +172,10 @@ class SourceCollector:
                         yield "Twitter", TwitterPlaywrightScraper(source)
                     else:
                         yield "Twitter", TwitterScraper(source, client)
+                case SourceType.BLUESKY:
+                    yield "Bluesky", BlueskyScraper(source, client)
+                case SourceType.MASTODON:
+                    yield "Mastodon", MastodonScraper(source, client)
                 case SourceType.OPENBB:
                     yield "OpenBB", OpenBBScraper(source, client)
                 case SourceType.GDELT:

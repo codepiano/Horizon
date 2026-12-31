@@ -72,6 +72,11 @@ Both `hz_fetch_items` and `hz_run_pipeline` use
 default in the config). An explicit positive `hours` overrides the setting,
 just like the CLI's `--hours`.
 
+A non-empty `languages` list passed to `hz_run_pipeline` overrides
+`ai.languages` for both enrichment and summary generation in that run. Omit it
+or pass an empty list to use the configured languages. The override does not
+modify the configuration file.
+
 When `language` is omitted or null, `hz_generate_summary` and `hz_send_webhook`
 use the first entry in `ai.languages` (`en` if empty). `hz_get_run_summary`
 reads the most recently generated language for that run (`zh` for legacy runs
@@ -110,6 +115,9 @@ and all saved run summaries. For example, scoring again keeps the raw items but
 discards earlier filtering and enrichment results. By default, `hz_generate_summary`
 uses the last available stage in `raw → scored → filtered → enriched` order,
 even when that stage contains no items.
+
+A summary has the date (UTC) on which its run was created. With
+`save_to_horizon_data`, it replaces a saved digest of that day and language.
 
 ## Design Principles
 

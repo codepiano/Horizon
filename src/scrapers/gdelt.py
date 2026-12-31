@@ -20,7 +20,6 @@ Design notes:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Any, List, Optional
@@ -28,6 +27,8 @@ from typing import Any, List, Optional
 import httpx
 
 from .base import BaseScraper, FetchResult
+from ..common.datetime import ensure_utc
+from ..common.retry import retry_after_seconds
 from ..models import ContentItem, GDELTConfig, SourceType
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,13 @@ class GDELTScraper(BaseScraper):
 
     SOURCE_TYPE = SourceType.GDELT
     BASE_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+    RETRY_STATUSES = (429, 502, 503)
+
+    def _retry_delay(self, response: httpx.Response) -> float | None:
+        # Keep the local short retry budget, also accepting HTTP-date headers.
+        header = response.headers.get("Retry-After", "6")
+        delay = retry_after_seconds(header, default=float("inf"))
+        return max(1, delay) if delay <= 10 else None
 
     def __init__(self, config: GDELTConfig, http_client: httpx.AsyncClient):
         """Initialize the scraper.
@@ -87,21 +95,20 @@ class GDELTScraper(BaseScraper):
         if self.gdelt_config.timespan:
             params["timespan"] = self.gdelt_config.timespan
         else:
-            since_utc = self._ensure_utc(since)
+            since_utc = ensure_utc(since)
             now_utc = datetime.now(timezone.utc)
             params["startdatetime"] = since_utc.strftime("%Y%m%d%H%M%S")
             params["enddatetime"] = now_utc.strftime("%Y%m%d%H%M%S")
 
-        response = await self.client.get(
-            self.BASE_URL, params=params, follow_redirects=True
-        )
-        if response.status_code in (429, 502, 503):
-            delay = response.headers.get("Retry-After", "6")
-            if delay.isdecimal() and int(delay) <= 10:
-                await asyncio.sleep(max(1, int(delay)))
-                response = await self.client.get(self.BASE_URL, params=params, follow_redirects=True)
+        response = await self._get_with_retry(self.BASE_URL, params=params)
         response.raise_for_status()
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            # GDELT reports query mistakes as plain text with HTTP 200.
+            text = " ".join(response.text.split())
+            message = "".join(char for char in text if char.isprintable())[:200]
+            raise ValueError(f"GDELT returned no JSON: {message or 'empty response'}") from exc
         if not isinstance(payload, dict):
             raise ValueError("GDELT returned an invalid response")
         articles = payload.get("articles") or []
@@ -173,9 +180,3 @@ class GDELTScraper(BaseScraper):
         except (ValueError, TypeError):
             return None
         return dt.replace(tzinfo=timezone.utc)
-
-    @staticmethod
-    def _ensure_utc(moment: datetime) -> datetime:
-        if moment.tzinfo is None:
-            return moment.replace(tzinfo=timezone.utc)
-        return moment.astimezone(timezone.utc)

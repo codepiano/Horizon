@@ -24,6 +24,18 @@
       "finance-news": {
         "threshold": 7.0,
         "topic_dedup": true
+      },
+      "ai-creator": {
+        "threshold": 7.0,
+        "topic_dedup": true
+      },
+      "flightsim-news": {
+        "threshold": 7.0,
+        "topic_dedup": true
+      },
+      "science-news": {
+        "threshold": 7.0,
+        "topic_dedup": true
       }
     }
   },
@@ -170,6 +182,62 @@
           "enabled": true,
           "fetch_limit": 20,
           "profile": ["tech-news", "finance-news"]
+        }
+      ]
+    },
+    "bluesky": {
+      "enabled": false,
+      "api_base": "https://public.api.bsky.app",
+      "users": [
+        {
+          "handle": "bsky.app",
+          "enabled": true,
+          "fetch_limit": 30,
+          "min_likes": 0,
+          "exclude_replies": true,
+          "exclude_reposts": true,
+          "profile": "tech-news"
+        }
+      ],
+      "keywords": [
+        {
+          "query": "open source LLM",
+          "enabled": true,
+          "fetch_limit": 30,
+          "min_likes": 0,
+          "lang": "en",
+          "sort": "latest",
+          "profile": "tech-news"
+        }
+      ]
+    },
+    "mastodon": {
+      "enabled": false,
+      "default_instance": "mastodon.social",
+      "accounts": [
+        {
+          "acct": "@Gargron@mastodon.social",
+          "enabled": true,
+          "fetch_limit": 40,
+          "min_favourites": 0,
+          "exclude_replies": true,
+          "exclude_reblogs": true,
+          "language": null,
+          "category": "social",
+          "profile": "tech-news"
+        }
+      ],
+      "hashtags": [
+        {
+          "tag": "opensource",
+          "local": false,
+          "enabled": true,
+          "fetch_limit": 40,
+          "min_favourites": 0,
+          "exclude_replies": true,
+          "language": "en",
+          "category": "social",
+          "profile": "tech-news"
         }
       ]
     },

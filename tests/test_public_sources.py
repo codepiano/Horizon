@@ -68,17 +68,18 @@ def test_openbb_fallback_is_opt_in_and_attributed(monkeypatch, enabled, provider
         assert result.status == "failure"
 
 
-@pytest.mark.parametrize("delay,requests", [("8", 2), ("60", 1), ("", 1)])
-def test_gdelt_at_most_one_short_retry(monkeypatch, delay, requests):
+@pytest.mark.parametrize("status,delay,requests", [
+    (429, "8", 2), (429, "60", 1), (429, "", 1),
+    (502, "8", 2), (503, "8", 2), (503, "11", 1),
+])
+def test_gdelt_at_most_one_short_retry(scraper_sleep, status, delay, requests):
     get = AsyncMock(return_value=httpx.Response(
-        429, headers={"Retry-After": delay}, request=httpx.Request("GET", "https://api.gdeltproject.org")
+        status, headers={"Retry-After": delay}, request=httpx.Request("GET", "https://api.gdeltproject.org")
     ))
-    wait = AsyncMock()
-    monkeypatch.setattr("src.scrapers.gdelt.asyncio.sleep", wait)
     source = GDELTScraper(GDELTConfig(enabled=True), SimpleNamespace(get=get))
     result = asyncio.run(source.fetch(CUTOFF))
     assert result.status == "failure" and get.await_count == requests
     if requests > 1:
-        wait.assert_awaited_once_with(8)
+        scraper_sleep.assert_awaited_once_with(8)
     else:
-        wait.assert_not_awaited()
+        scraper_sleep.assert_not_awaited()

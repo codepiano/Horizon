@@ -16,6 +16,8 @@ class SourceType(str, Enum):
     REDDIT = "reddit"
     TELEGRAM = "telegram"
     TWITTER = "twitter"
+    BLUESKY = "bluesky"
+    MASTODON = "mastodon"
     OPENBB = "openbb"
     # Retired: OSS Insight shut down on 2026-12-04. Kept so previously stored
     # items with source_type="ossinsight" still deserialize.
@@ -39,6 +41,8 @@ SOURCE_REGISTRY = {
     SourceType.REDDIT.value: SourceDefinition("reddit", item_fields=("subreddits", "users")),
     SourceType.TELEGRAM.value: SourceDefinition("telegram", item_fields=("channels",)),
     SourceType.TWITTER.value: SourceDefinition("twitter", item_fields=("users", "keywords")),
+    SourceType.BLUESKY.value: SourceDefinition("bluesky", item_fields=("users", "keywords")),
+    SourceType.MASTODON.value: SourceDefinition("mastodon", item_fields=("accounts", "hashtags")),
     SourceType.OPENBB.value: SourceDefinition("openbb", item_fields=("watchlists",)),
     SourceType.GDELT.value: SourceDefinition("gdelt"),
     SourceType.GOOGLE_NEWS.value: SourceDefinition("google_news"),
@@ -49,6 +53,13 @@ SOURCE_REGISTRY = {
 RETIRED_SOURCE_TYPES = frozenset({SourceType.OSSINSIGHT.value})
 
 ProfileRoute = Optional[Union[str, List[str]]]
+
+
+def profile_route_key(profile: ProfileRoute) -> str | tuple[str, ...]:
+    """Keep distinct editorial routes separate when deduplicating items."""
+    if isinstance(profile, list):
+        return tuple(name.strip() for name in profile)
+    return (profile or "auto").strip() or "auto"
 
 
 class ClassificationResult(BaseModel):
@@ -260,6 +271,19 @@ class AIModelConfig(BaseModel):
         return self
 
 
+def locale_key(language: str) -> str:
+    """Normalize lookup keys without changing configured output filenames."""
+    return language.replace("_", "-").casefold()
+
+
+def language_allowed(language: str, languages: Optional[List[str]]) -> bool:
+    """Match whole output tags without changing the configured spelling."""
+    if not languages:
+        return True
+    key = locale_key(language)
+    return any(locale_key(tag) == key for tag in languages)
+
+
 class AISettings(BaseModel):
     temperature: float = 0.3
     max_tokens: int = 4096
@@ -276,7 +300,7 @@ class AISettings(BaseModel):
         invalid = [language for language in languages if not language_tag.fullmatch(language)]
         if invalid:
             raise ValueError(f"invalid language code: {invalid[0]!r}")
-        language_keys = [language.replace("_", "-").casefold() for language in languages]
+        language_keys = [locale_key(language) for language in languages]
         if len(language_keys) != len(set(language_keys)):
             raise ValueError("output languages must be unique")
         return languages
@@ -414,7 +438,7 @@ class RedditSubredditConfig(BaseModel):
     time_filter: str = (
         "day"  # hour, day, week, month, year, all (only for top/controversial)
     )
-    fetch_limit: int = 25
+    fetch_limit: int = Field(default=25, gt=0)
     min_score: int = 10
     category: Optional[str] = None
     profile: ProfileRoute = None
@@ -426,7 +450,7 @@ class RedditUserConfig(BaseModel):
     username: str  # without u/ prefix
     enabled: bool = True
     sort: str = "new"
-    fetch_limit: int = 10
+    fetch_limit: int = Field(default=10, gt=0)
     category: Optional[str] = None
     profile: ProfileRoute = None
 
@@ -458,6 +482,152 @@ class TelegramConfig(BaseModel):
     channels: List[TelegramChannelConfig] = Field(default_factory=list)
 
 
+class BlueskyUserConfig(BaseModel):
+    """Configuration for monitoring a Bluesky account's public posts."""
+
+    handle: str
+    enabled: bool = True
+    fetch_limit: int = 30
+    min_likes: int = 0
+    exclude_replies: bool = True
+    exclude_reposts: bool = True
+    profile: ProfileRoute = None
+
+    @field_validator("handle")
+    @classmethod
+    def normalize_handle(cls, value: str) -> str:
+        return value.strip().lstrip("@")
+
+
+class BlueskyKeywordConfig(BaseModel):
+    """Configuration for a Bluesky public post search query."""
+
+    query: str
+    enabled: bool = True
+    fetch_limit: int = 30
+    min_likes: int = 0
+    lang: Optional[str] = None
+    sort: Literal["latest", "top"] = "latest"
+    profile: ProfileRoute = None
+
+
+class BlueskyConfig(BaseModel):
+    """Bluesky public AppView source configuration.
+
+    Uses the unauthenticated ATProto AppView HTTP API, so no session or
+    app password is required. Author feeds and keyword searches are
+    independent targets, deduplicated by AT URI within each profile route.
+    """
+
+    enabled: bool = False
+    api_base: str = "https://public.api.bsky.app"
+    users: List[BlueskyUserConfig] = Field(default_factory=list)
+    keywords: List[BlueskyKeywordConfig] = Field(default_factory=list)
+    profile: ProfileRoute = None
+
+
+_MASTODON_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_MASTODON_HOST = re.compile(rf"^{_MASTODON_LABEL}(?:\.{_MASTODON_LABEL})*$")
+
+
+def normalize_mastodon_instance(value: str) -> str:
+    """Strip a URL scheme and slashes; keep a hostname, optionally with a port."""
+    host = re.sub(r"^https?://", "", value.strip(), flags=re.IGNORECASE).strip().strip("/")
+    if not host or any(char in host for char in "/?#@ "):
+        raise ValueError("invalid Mastodon instance hostname")
+    hostname, separator, port = host.rstrip(".").partition(":")
+    hostname = hostname.rstrip(".").lower()
+    if not hostname or len(hostname) > 253 or not _MASTODON_HOST.fullmatch(hostname):
+        raise ValueError("invalid Mastodon instance hostname")
+    if not separator:
+        return hostname
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("invalid Mastodon instance hostname")
+    return f"{hostname}:{int(port)}"
+
+
+class MastodonTargetConfig(BaseModel):
+    """Filters shared by Mastodon accounts and hashtags."""
+
+    instance: Optional[str] = None
+    fetch_limit: int = Field(default=40, ge=1, le=40)
+    min_favourites: int = Field(default=0, ge=0)
+    exclude_replies: bool = True
+    language: Optional[str] = None
+    category: Optional[str] = None
+    profile: ProfileRoute = None
+    enabled: bool = True
+
+    @field_validator("instance")
+    @classmethod
+    def normalize_instance(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return normalize_mastodon_instance(value)
+
+
+class MastodonAccountConfig(MastodonTargetConfig):
+    """Configuration for monitoring a public Mastodon account."""
+
+    acct: str
+    exclude_reblogs: bool = True
+
+    @field_validator("acct")
+    @classmethod
+    def normalize_acct(cls, value: str) -> str:
+        return value.strip().lstrip("@")
+
+    @model_validator(mode="after")
+    def split_embedded_instance(self) -> "MastodonAccountConfig":
+        if "@" not in self.acct:
+            return self
+        username, embedded = self.acct.rsplit("@", 1)
+        self.acct = username.replace("@", "").strip()
+        if not self.acct or not embedded.strip():
+            return self
+        host = normalize_mastodon_instance(embedded)
+        if self.instance is None:
+            self.instance = host
+        elif self.instance != host:
+            # The selected instance knows this remote account only by its full address.
+            self.acct = f"{self.acct}@{host}"
+        return self
+
+    def resolve(self, default_instance: str) -> tuple[str, str]:
+        return self.acct, self.instance or default_instance
+
+
+class MastodonHashtagConfig(MastodonTargetConfig):
+    """Configuration for monitoring a public Mastodon hashtag timeline."""
+
+    tag: str
+    local: bool = False
+
+    @field_validator("tag")
+    @classmethod
+    def normalize_tag(cls, value: str) -> str:
+        return value.strip().lstrip("#")
+
+
+class MastodonConfig(BaseModel):
+    """Mastodon public API source configuration.
+
+    Uses the unauthenticated Mastodon REST API, so no login or app token is
+    required. Account feeds and hashtag timelines are independent targets,
+    deduplicated by status ID within each profile route.
+    """
+
+    enabled: bool = False
+    default_instance: str = "mastodon.social"
+    accounts: List[MastodonAccountConfig] = Field(default_factory=list)
+    hashtags: List[MastodonHashtagConfig] = Field(default_factory=list)
+
+    @field_validator("default_instance")
+    @classmethod
+    def normalize_default_instance(cls, value: str) -> str:
+        return normalize_mastodon_instance(value)
+
+
 class TwitterConfig(BaseModel):
     """Twitter source configuration.
 
@@ -473,7 +643,7 @@ class TwitterConfig(BaseModel):
     mode: Literal["apify", "playwright", "octoscope"] = "apify"
     users: List[str] = Field(default_factory=list)
     keywords: List[str] = Field(default_factory=list)
-    fetch_limit: int = 10
+    fetch_limit: int = Field(default=10, gt=0)
     category: Optional[str] = None
     profile: ProfileRoute = None
     fetch_reply_text: bool = False
@@ -499,7 +669,7 @@ class OpenBBWatchlist(BaseModel):
     symbols: List[str] = Field(default_factory=list)
     enabled: bool = True
     provider: str = "yfinance"
-    fetch_limit: int = 20
+    fetch_limit: int = Field(default=20, gt=0)
     category: Optional[str] = None
     profile: ProfileRoute = None
 
@@ -592,6 +762,8 @@ class SourcesConfig(BaseModel):
     reddit: RedditConfig = Field(default_factory=RedditConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
     twitter: Optional[TwitterConfig] = None
+    bluesky: BlueskyConfig = Field(default_factory=BlueskyConfig)
+    mastodon: MastodonConfig = Field(default_factory=MastodonConfig)
     openbb: Optional[OpenBBConfig] = None
     ossinsight: OSSInsightConfig = Field(default_factory=OSSInsightConfig)
     gdelt: Optional[GDELTConfig] = None
@@ -660,18 +832,31 @@ class WeChatConfig(BaseModel):
 class EmailConfig(BaseModel):
     """Email configuration for updates/subscriptions."""
 
-    imap_server: str
+    imap_server: str = ""
     imap_port: int = 993
     imap_enabled: bool = True
-    smtp_server: str
+    smtp_server: str = ""
     smtp_port: int = 465
     smtp_username: Optional[str] = None
-    email_address: str
+    email_address: str = ""
     password_env: str = "EMAIL_PASSWORD"
     sender_name: str = "Horizon Daily"
     subscribe_keyword: str = "SUBSCRIBE"
     unsubscribe_keyword: str = "UNSUBSCRIBE"
     enabled: bool = False
+
+    @model_validator(mode="after")
+    def validate_enabled_settings(self) -> "EmailConfig":
+        if not self.enabled:
+            return self
+
+        required = ["smtp_server", "email_address"]
+        if self.imap_enabled:
+            required.append("imap_server")
+        missing = [field for field in required if not getattr(self, field).strip()]
+        if missing:
+            raise ValueError(f"Required when email is enabled: {', '.join(missing)}")
+        return self
 
 
 class CategoryGroupConfig(BaseModel):

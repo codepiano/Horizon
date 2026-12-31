@@ -2,6 +2,8 @@ import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from src.models import Comment, ContentItem, RSSSourceConfig, SourceType
 from src.orchestrator import HorizonOrchestrator
 from src.processing.content import render_comments
@@ -52,6 +54,39 @@ def test_normalizes_host_case_default_ports_path_trailing_slash_and_fragment() -
     assert result[0].metadata["merged_sources"] == ["rss", "reddit"]
 
 
+@pytest.mark.parametrize(
+    ("identifier", "suffix"),
+    [("2409.06203", ""), ("2008.02307", ".pdf"), ("0704.0001v2", ""), ("hep-ex/0307015v1", ".pdf")],
+)
+def test_arxiv_abstract_and_pdf_merge_without_rewriting_the_link(identifier, suffix):
+    abstract = item("feed", f"https://arxiv.org/abs/{identifier}")
+    pdf = item(
+        "post", f"https://arxiv.org/pdf/{identifier}{suffix}?utm_source=hn#page=2",
+        source_type=SourceType.HACKERNEWS, content="Discussion of the paper",
+    )
+
+    merged, = merge([abstract, pdf])
+
+    assert merged.url == pdf.url
+    assert merged.metadata["merged_sources"] == ["rss", "hackernews"]
+
+
+def test_arxiv_distinct_versions_and_unrelated_paths_stay_separate():
+    urls = [
+        "https://arxiv.org/abs/2409.06203",
+        "https://arxiv.org/pdf/2409.06203v1",
+        "https://arxiv.org/pdf/2409.06203v2",
+        "https://arxiv.org/pdf/2409.06203?edition=print",
+        "https://arxiv.org:8443/abs/2409.06203",
+        "https://arxiv.org:8443/pdf/2409.06203",
+        "https://arxiv.org/abs/manual",
+        "https://arxiv.org/pdf/manual.pdf",
+        "https://example.org/abs/2409.06203",
+        "https://example.org/pdf/2409.06203",
+    ]
+    assert len(merge([item(str(i), url) for i, url in enumerate(urls)])) == len(urls)
+
+
 def test_preserves_scheme_and_non_default_port_distinctions() -> None:
     items = [
         item("https", "https://example.com/story"),
@@ -93,28 +128,30 @@ def test_removes_only_common_tracking_parameters() -> None:
     assert result[1].id == "meaningful"
 
 
-def test_merge_preserves_richest_content_and_combines_metadata() -> None:
-    items = [
-        item("short", "https://example.com/story", content="short", metadata={"score": 12}),
-        item(
-            "rich",
-            "https://example.com/story/",
-            source_type=SourceType.REDDIT,
-            content="the richer primary content",
-            metadata={"comments": 4},
-        ),
-    ]
+@pytest.mark.parametrize("score", [0, None])
+def test_merge_preserves_richest_content_and_combines_metadata(score) -> None:
+    url = "https://example.com/story"
+    hn = item("short", url, source_type=SourceType.HACKERNEWS, content="short",
+              metadata={"score": 123, "category": "tech", "descendants": 20})
+    reddit = item("rich", url, source_type=SourceType.REDDIT, content="the richer primary content",
+                  metadata={"score": score, "category": None, "comments": 4})
+    for pair in ([hn, reddit], [reddit, hn]):
+        primary, = merge(pair)
+        assert primary.id == "rich"
+        assert primary.content == "the richer primary content\n\n--- From hackernews ---\nshort"
+        assert primary.metadata == {
+            "comments": 4, "score": score, "category": "tech", "descendants": 20,
+            "merged_sources": [entry.source_type.value for entry in pair],
+        }
 
-    result = merge(items)
 
-    assert len(result) == 1
-    assert result[0].id == "rich"
-    assert result[0].content == "the richer primary content\n\n--- From rss ---\nshort"
-    assert result[0].metadata == {
-        "comments": 4,
-        "score": 12,
-        "merged_sources": ["rss", "reddit"],
-    }
+def test_same_source_only_fills_missing_values():
+    url = "https://example.com/story"
+    primary = item("a", url, source_type=SourceType.REDDIT, metadata={"score": 0, "is_self": False})
+    other = item("b", url, source_type=SourceType.REDDIT, metadata={"score": 12, "is_self": True})
+    merged, = merge([primary, other])
+    assert merged.metadata["score"] == 0
+    assert merged.metadata["is_self"] is False
 
 
 def test_returns_deep_copies_without_mutation_and_is_idempotent() -> None:

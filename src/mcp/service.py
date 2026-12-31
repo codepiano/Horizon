@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import os
 import re
-from dataclasses import dataclass
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from rich.console import Console
 
+from ..common.environment import getenv, workspace_environment
 from ..ai.summarizer import DailySummarizer
 from ..ai.errors import AIProviderUnavailableError
-from ..models import AIProvider, Config, ContentItem, configured_models
+from ..models import AIProvider, AISettings, Config, ContentItem, configured_models
 from ..orchestrator import HorizonOrchestrator
 from ..processing import ProfileRegistry
 from ..processing.collection_window import collection_hours
@@ -110,6 +111,7 @@ class PipelineContext:
     horizon_path: Path
     config_path: Path
     config: Config
+    environment: dict[str, str] = field(repr=False)
 
 
 class HorizonPipelineService:
@@ -235,8 +237,13 @@ class HorizonPipelineService:
             sources=sources,
         )
 
-        self._profiles(ctx)
+        with workspace_environment(ctx.environment):
+            return await self._validate_context(ctx, selected_sources, unknown_sources, check_env)
 
+    async def _validate_context(
+        self, ctx: PipelineContext, selected_sources: list[str], unknown_sources: list[str], check_env: bool
+    ) -> dict[str, Any]:
+        self._profiles(ctx)
         warnings: list[str] = []
         missing_env: list[str] = []
         auth_status: dict | None = None
@@ -258,11 +265,14 @@ class HorizonPipelineService:
             for model in models:
                 if model.provider in {AIProvider.OLLAMA, AIProvider.OPENAI_CHATGPT}:
                     continue
-                key = model.api_key_env
-                if model.provider == AIProvider.LITELLM and not key:
+                if model.provider == AIProvider.LITELLM and not model.api_key_env:
                     continue
-                if key not in missing_env and not os.getenv(key):
-                    missing_env.append(key)
+                required = [model.api_key_env]
+                if model.provider == AIProvider.AZURE and model.azure_endpoint_env:
+                    required.append(model.azure_endpoint_env)
+                for key in required:
+                    if key not in missing_env and not getenv(key):
+                        missing_env.append(key)
 
             if ("twitter" in enabled_sources and ctx.config.sources.twitter.mode == "octoscope"
                     and ctx.config.sources.twitter.users):
@@ -271,16 +281,16 @@ class HorizonPipelineService:
                 if not twitter_access["authorized"]:
                     warnings.append("OctoScope: " + twitter_access.get("code", "VAULT_GRANT_REQUIRED"))
 
-            if "github" in enabled_sources and not os.getenv("GITHUB_TOKEN"):
+            if "github" in enabled_sources and not getenv("GITHUB_TOKEN"):
                 warnings.append("GITHUB_TOKEN is not set; GitHub fetching may hit strict rate limits.")
 
             if ctx.config.email and ctx.config.email.enabled:
                 pwd_key = ctx.config.email.password_env
-                if not os.getenv(pwd_key):
+                if not getenv(pwd_key):
                     missing_env.append(pwd_key)
 
             if ctx.config.webhook and ctx.config.webhook.enabled:
-                if ctx.config.webhook.url_env and not os.getenv(ctx.config.webhook.url_env):
+                if ctx.config.webhook.url_env and not getenv(ctx.config.webhook.url_env):
                     missing_env.append(ctx.config.webhook.url_env)
 
         return {
@@ -325,9 +335,10 @@ class HorizonPipelineService:
         config_path: str | None = None,
         sources: list[str] | None = None,
     ) -> dict[str, Any]:
-        response, _, _ = await self._fetch(hours, run_id, horizon_path, config_path, sources)
-        return response
+        async with self._fetch(hours, run_id, horizon_path, config_path, sources) as result:
+            return result[0]
 
+    @asynccontextmanager
     async def _fetch(
         self,
         hours: int | None,
@@ -335,7 +346,9 @@ class HorizonPipelineService:
         horizon_path: str | None,
         config_path: str | None,
         sources: list[str] | None,
-    ) -> tuple[dict[str, Any], list[ContentItem], HorizonOrchestrator]:
+        *,
+        languages: list[str] | None = None,
+    ) -> AsyncIterator[tuple[dict[str, Any], list[ContentItem], HorizonOrchestrator]]:
         # Reject an explicit invalid override before loading the workspace config.
         if hours is not None:
             hours = _validated_collection_hours(hours)
@@ -347,9 +360,23 @@ class HorizonPipelineService:
         )
         if hours is None:
             hours = _validated_collection_hours(ctx.config.collection.time_window_hours)
+        if languages:
+            # Apply the override before constructing the enricher and publisher.
+            # The loaded config is local to this call; do not update the file.
+            try:
+                ctx.config.ai.languages = AISettings(languages=languages).languages
+            except ValueError as exc:
+                raise HorizonMcpError(code="HZ_INVALID_INPUT", message=str(exc)) from exc
 
-        orchestrator = self._orchestrator(ctx)
+        # A full pipeline continues using this same environment after collection.
+        with workspace_environment(ctx.environment):
+            orchestrator = self._orchestrator(ctx)
+            yield await self._collect(orchestrator, ctx, hours, run_id, selected_sources, unknown_sources)
 
+    async def _collect(
+        self, orchestrator: HorizonOrchestrator, ctx: PipelineContext, hours: int,
+        run_id: str | None, selected_sources: list[str], unknown_sources: list[str],
+    ) -> tuple[dict[str, Any], list[ContentItem], HorizonOrchestrator]:
         try:
             run_id = self.run_store.create_run(run_id)
         except FileExistsError as exc:
@@ -409,9 +436,10 @@ class HorizonPipelineService:
         if not items:
             raise HorizonMcpError(code="HZ_EMPTY_INPUT", message="No items available for scoring.")
 
-        self._bind_chatgpt_account(ctx.config, run_id)
-        response, _ = await self._score(run_id, items, self._orchestrator(ctx))
-        return response
+        with workspace_environment(ctx.environment):
+            self._bind_chatgpt_account(ctx.config, run_id)
+            response, _ = await self._score(run_id, items, self._orchestrator(ctx))
+            return response
 
     async def _score(
         self, run_id: str, items: list[ContentItem], orchestrator: HorizonOrchestrator,
@@ -452,10 +480,11 @@ class HorizonPipelineService:
             run_id=run_id, stage=source_stage, horizon_path=horizon_path, config_path=config_path,
         )
 
-        if topic_dedup and len(items) > 1:
-            self._bind_chatgpt_account(ctx.config, run_id)
-        response, _ = await self._filter(run_id, items, self._orchestrator(ctx), threshold, topic_dedup)
-        return response
+        with workspace_environment(ctx.environment):
+            if topic_dedup and len(items) > 1:
+                self._bind_chatgpt_account(ctx.config, run_id)
+            response, _ = await self._filter(run_id, items, self._orchestrator(ctx), threshold, topic_dedup)
+            return response
 
     async def _filter(
         self,
@@ -517,8 +546,9 @@ class HorizonPipelineService:
         if not items:
             raise HorizonMcpError(code="HZ_EMPTY_INPUT", message="No items available for enrichment.")
 
-        self._bind_chatgpt_account(ctx.config, run_id)
-        return await self._enrich(run_id, items, self._orchestrator(ctx))
+        with workspace_environment(ctx.environment):
+            self._bind_chatgpt_account(ctx.config, run_id)
+            return await self._enrich(run_id, items, self._orchestrator(ctx))
 
     async def _enrich(
         self, run_id: str, items: list[ContentItem], orchestrator: HorizonOrchestrator,
@@ -625,7 +655,7 @@ class HorizonPipelineService:
     ) -> dict[str, Any]:
         if stage == "enriched":
             items = localized_items(items, language)
-        date_str = (report_day or datetime.now(timezone.utc).date()).isoformat()
+        date_str = report_day.isoformat() if report_day else self._run_date(run_id)
         summary = await summarizer.generate_summary(
             items,
             date_str,
@@ -636,7 +666,9 @@ class HorizonPipelineService:
         run_summary_path = self.run_store.save_summary(run_id, language, summary)
         published_path = None
         if storage is not None:
-            published_path = storage.save_daily_summary(date_str, summary, language=language)
+            published_path = str(
+                Path(storage.save_daily_summary(date_str, summary, language=language)).resolve()
+            )
 
         summary_meta = {
             "summary_stage": stage,
@@ -644,9 +676,8 @@ class HorizonPipelineService:
             "summary_language": language,
             "summary_generated_at": datetime.now(timezone.utc).isoformat(),
             "summary_artifact": str(run_summary_path.resolve()),
+            "summary_published_path": published_path,
         }
-        if published_path:
-            summary_meta["summary_published_path"] = str(Path(published_path).resolve())
         meta = self.run_store.update_meta(run_id, summary_meta)
 
         return {
@@ -656,7 +687,7 @@ class HorizonPipelineService:
             "total_fetched": total_fetched,
             "items_used": len(items),
             "summary_path": str(run_summary_path.resolve()),
-            "published_path": str(Path(published_path).resolve()) if published_path else None,
+            "published_path": published_path,
             "preview": summary[:1200],
             "meta": meta,
         }
@@ -675,7 +706,15 @@ class HorizonPipelineService:
         run_id: str | None = None,
     ) -> dict[str, Any]:
         """Use one orchestrator per call, saving checkpoints for later standalone stages."""
-        fetch_result, items, orchestrator = await self._fetch(hours, run_id, horizon_path, config_path, sources)
+        async with self._fetch(
+            hours, run_id, horizon_path, config_path, sources, languages=languages
+        ) as result:
+            return await self._finish_pipeline(*result, threshold, enrich, topic_dedup, save_to_horizon_data)
+
+    async def _finish_pipeline(
+        self, fetch_result: dict[str, Any], items: list[ContentItem], orchestrator: HorizonOrchestrator,
+        threshold: float | None, enrich: bool, topic_dedup: bool, save_to_horizon_data: bool,
+    ) -> dict[str, Any]:
         run_id = fetch_result["run_id"]
         if fetch_result["fetch_status"] == "failure":
             raise HorizonMcpError(
@@ -714,7 +753,7 @@ class HorizonPipelineService:
                 summarizer=orchestrator.publisher.summarizer,
                 storage=orchestrator.storage if save_to_horizon_data else None,
             )
-            for lang in languages or orchestrator.config.ai.languages
+            for lang in orchestrator.config.ai.languages
         ]
         result["meta"] = self.run_store.load_meta(run_id)
         return result
@@ -726,9 +765,10 @@ class HorizonPipelineService:
         sources: list[str] | None,
     ) -> tuple[PipelineContext, list[str], list[str]]:
         resolved_horizon = resolve_horizon_path(horizon_path)
-        load_environment(resolved_horizon)
+        environment = load_environment(resolved_horizon)
         resolved_config = resolve_config_path(resolved_horizon, config_path)
-        config = load_config(resolved_config)
+        with workspace_environment(environment):
+            config = load_config(resolved_config)
         effective_config, selected_sources, unknown_sources = apply_source_filter(config, sources)
 
         return (
@@ -736,6 +776,7 @@ class HorizonPipelineService:
                 horizon_path=resolved_horizon,
                 config_path=resolved_config,
                 config=effective_config,
+                environment=environment,
             ),
             selected_sources,
             unknown_sources,
@@ -786,6 +827,13 @@ class HorizonPipelineService:
             console=self.console,
             base_dir=ctx.horizon_path,
         )
+
+    def _run_date(self, run_id: str) -> str:
+        try:
+            created = datetime.fromisoformat(self.run_store.load_meta(run_id)["created_at"])
+        except (KeyError, TypeError, ValueError):
+            created = datetime.now(timezone.utc)
+        return created.date().isoformat()
 
     def _total_fetched(self, run_id: str, fallback: int) -> int:
         meta = self.run_store.load_meta(run_id)
@@ -856,7 +904,6 @@ class HorizonPipelineService:
                 "reason": "Webhook is not configured.",
             }
 
-        notifier = WebhookNotifier(webhook_config, console=self.console)
         variables = {
             "date": date,
             "language": _summary_language(ctx.config, language),
@@ -869,7 +916,9 @@ class HorizonPipelineService:
             "summary": summary,
         }
 
-        delivery = await notifier.notify(variables)
+        with workspace_environment(ctx.environment):
+            notifier = WebhookNotifier(webhook_config, console=self.console)
+            delivery = await notifier.notify(variables)
 
         return {
             **delivery.to_dict(),
